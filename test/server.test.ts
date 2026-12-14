@@ -14,7 +14,7 @@ const rex: Rex = {
   openTab: async () => ({ windowId: "window:1" }),
   closeTab: async () => {},
   capture: async () => "",
-  windowIds: async () => new Set(["window:1"]),
+  windowIds: async () => new Set(["window:1"]) as Set<string> | null,
   sessionOf: async () => "session:s",
   ensureSession: async () => "session:s",
 };
@@ -22,7 +22,7 @@ const rex: Rex = {
 const connect = async (answer?: ElicitResult) => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "relay-srv-")));
   saveRegistry(join(home, "repos.json"), { api: { path: "/code/api" } });
-  const server = createRelayServer({ rex, claude: { live: async () => [] }, session: "session:s", home });
+  const server = createRelayServer({ rex, claude: { live: async () => [] }, session: async () => "session:s", home });
   const client = new Client({ name: "test", version: "0" }, answer ? { capabilities: { elicitation: {} } } : {});
   if (answer) client.setRequestHandler(ElicitRequestSchema, async () => answer);
   const [a, b] = InMemoryTransport.createLinkedPair();
@@ -72,7 +72,7 @@ test("a failing handler returns an error result instead of crashing", async () =
   const broken = { ...rex, openTab: async () => { throw new Error("rex is down"); } };
   const home = realpathSync(mkdtempSync(join(tmpdir(), "relay-srv-")));
   saveRegistry(join(home, "repos.json"), { api: { path: "/code/api" } });
-  const server = createRelayServer({ rex: broken, claude: { live: async () => [] }, session: "session:s", home });
+  const server = createRelayServer({ rex: broken, claude: { live: async () => [] }, session: async () => "session:s", home });
   const client = new Client({ name: "t", version: "0" });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(a), client.connect(b)]);

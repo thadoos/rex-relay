@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -8,12 +8,53 @@ export type Registry = Record<string, Repo>;
 export type AddRequest = { path: string; name?: string; desc?: string };
 
 export const NAME_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
+export const MAX_DESC_LENGTH = 200;
+const LOCK_STALE_MS = 30_000;
 
 const run = promisify(execFile);
 
 export function loadRegistry(file: string): Registry {
   if (!existsSync(file)) return {};
-  return JSON.parse(readFileSync(file, "utf8")) as Registry;
+  try {
+    return JSON.parse(readFileSync(file, "utf8")) as Registry;
+  } catch (error) {
+    throw new Error(`${file} is not valid JSON (${(error as Error).message}). Fix or delete it.`);
+  }
+}
+
+export function cleanDesc(desc: string | undefined): string | undefined {
+  const flat = desc?.replace(/[\s\p{Cc}]+/gu, " ").trim().slice(0, MAX_DESC_LENGTH);
+  return flat ? flat : undefined;
+}
+
+const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+export function updateRegistry<T>(
+  file: string,
+  change: (reg: Registry) => { reg: Registry; result: T },
+  opts: { waitMs?: number } = {},
+): T {
+  const lock = `${file}.lock`;
+  const deadline = Date.now() + (opts.waitMs ?? 5_000);
+  for (;;) {
+    try {
+      mkdirSync(lock);
+      break;
+    } catch {
+      try {
+        if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) rmdirSync(lock);
+      } catch {}
+      if (Date.now() > deadline) throw new Error(`${file} is locked by another relay-repos or relay. Try again.`);
+      sleep(20);
+    }
+  }
+  try {
+    const { reg, result } = change(loadRegistry(file));
+    saveRegistry(file, reg);
+    return result;
+  } finally {
+    rmdirSync(lock);
+  }
 }
 
 export function saveRegistry(file: string, reg: Registry): void {
@@ -54,7 +95,8 @@ export function planAdd(
   if (reg[name]) {
     return { error: `The name ${name} is taken by ${reg[name].path}. Pick another with --name.` };
   }
-  const repo: Repo = req.desc ? { path: req.path, desc: req.desc } : { path: req.path };
+  const desc = cleanDesc(req.desc);
+  const repo: Repo = desc ? { path: req.path, desc } : { path: req.path };
   return { name, repo };
 }
 
@@ -64,5 +106,5 @@ export function removeRepo(reg: Registry, name: string): Registry {
 }
 
 export function setDesc(reg: Registry, name: string, desc: string): Registry {
-  return { ...reg, [name]: { ...reg[name], desc } };
+  return { ...reg, [name]: { ...reg[name], desc: cleanDesc(desc) } };
 }

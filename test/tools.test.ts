@@ -8,6 +8,8 @@ import { makeTools, REPORT_RULE } from "../src/tools.ts";
 import { nextWorkerName } from "../src/workers.ts";
 import { loadRegistry, saveRegistry } from "../src/registry.ts";
 import type { Rex } from "../src/rex.ts";
+import { ExecError } from "../src/exec.ts";
+import { loadWorkers } from "../src/workers.ts";
 import type { LiveSession } from "../src/claude.ts";
 
 type Opened = { session: string; label: string; cwd: string; argv: string[] };
@@ -40,21 +42,24 @@ const fakeRex = () => {
   return { rex, windows };
 };
 
-const setup = (opts: { live?: LiveSession[]; confirm?: boolean } = {}) => {
+const setup = (opts: { live?: LiveSession[]; confirm?: boolean; rex?: Partial<Rex>; session?: (fresh?: boolean) => Promise<string>; onConfirm?: () => void } = {}) => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "relay-tools-")));
   const repo = realpathSync(mkdtempSync(join(tmpdir(), "relay-repo-")));
   execFileSync("git", ["init", "-q", repo]);
   saveRegistry(join(home, "repos.json"), { api: { path: "/code/api", desc: "The API" } });
-  const { rex, windows } = fakeRex();
+  const fake = fakeRex();
+  const rex: Rex = { ...fake.rex, ...opts.rex };
+  const windows = fake.windows;
   const live: LiveSession[] = opts.live ?? [];
   const prompts: string[] = [];
   const tools = makeTools({
     rex,
     claude: { live: async () => live },
-    session: "session:s",
+    session: opts.session ?? (async () => "session:s"),
     home,
-    confirm: async (msg) => {
+    confirm: async (msg: string) => {
       prompts.push(msg);
+      opts.onConfirm?.();
       return opts.confirm ?? false;
     },
   });
@@ -162,7 +167,9 @@ test("addRepo registers nothing when the confirmation is declined", async () => 
   const out = await tools.addRepo({ path: repo, name: "web", desc: "Site" });
   assert.match(out, /not registered/);
   assert.equal(prompts.length, 1);
-  assert.ok(prompts[0].includes(repo) && prompts[0].includes("web") && prompts[0].includes("Site"));
+  assert.match(prompts[0], new RegExp(`^Path: ${repo}$`, "m"));
+  assert.match(prompts[0], /^Name: web$/m);
+  assert.match(prompts[0], /^Description: Site$/m);
   assert.equal(loadRegistry(join(home, "repos.json")).web, undefined);
 });
 
@@ -182,4 +189,79 @@ test("addRepo reports a missing folder without asking", async () => {
   const { tools, prompts } = setup({ confirm: true });
   assert.match(await tools.addRepo({ path: "/no/such/dir" }), /does not exist/);
   assert.equal(prompts.length, 0);
+});
+
+test("repos works and the Rex session is not resolved while Rex is unreachable", async () => {
+  let calls = 0;
+  const { tools } = setup({ session: async () => { calls++; throw new Error("connect refused"); } });
+  assert.match(await tools.repos(), /api/);
+  assert.equal(calls, 0);
+  await assert.rejects(tools.start({ repo: "api", instruction: "a" }), /Rex is not reachable: connect refused/);
+});
+
+test("start re-resolves the Rex session once when the cached one was closed", async () => {
+  const asked: boolean[] = [];
+  const opened = new Map<string, Opened & { screen: string }>();
+  const { tools } = setup({
+    session: async (fresh) => { asked.push(!!fresh); return fresh ? "session:new" : "session:old"; },
+    rex: {
+      openTab: async (o) => {
+        if (o.session === "session:old") throw new ExecError("session target not found", 3);
+        opened.set("window:9", { ...o, screen: "" });
+        return { windowId: "window:9" };
+      },
+    },
+  });
+  assert.match(await tools.start({ repo: "api", instruction: "a" }), /started api/);
+  assert.equal([...opened.values()][0].session, "session:new");
+  assert.deepEqual(asked.slice(-2), [false, true]);
+});
+
+test("a Rex error while checking tabs keeps the workers on record", async () => {
+  let broken = false;
+  const { tools, home } = setup();
+  await tools.start({ repo: "api", instruction: "a" });
+  const before = loadWorkers(join(home, "workers.json"));
+  const flaky = makeTools({
+    rex: { ...fakeRex().rex, windowIds: async () => { broken = true; throw new Error("timeout"); } },
+    claude: { live: async () => [] },
+    session: async () => "session:s",
+    home,
+    confirm: async () => false,
+  });
+  await assert.rejects(flaky.sessions(), /timeout/);
+  assert.ok(broken);
+  assert.deepEqual(loadWorkers(join(home, "workers.json")), before);
+});
+
+test("a Rex session that no longer exists drops its workers", async () => {
+  const { tools, home } = setup();
+  await tools.start({ repo: "api", instruction: "a" });
+  const gone = makeTools({
+    rex: { ...fakeRex().rex, windowIds: async () => null },
+    claude: { live: async () => [] },
+    session: async () => "session:s",
+    home,
+    confirm: async () => false,
+  });
+  assert.equal(await gone.sessions(), "No workers running.");
+  assert.deepEqual(loadWorkers(join(home, "workers.json")), {});
+});
+
+test("addRepo checks for clashes again after the user confirms", async () => {
+  let homeDir = "";
+  const s = setup({
+    confirm: true,
+    onConfirm: () => saveRegistry(join(homeDir, "repos.json"), { ...loadRegistry(join(homeDir, "repos.json")), web: { path: "/other" } }),
+  });
+  homeDir = s.home;
+  assert.match(await s.tools.addRepo({ path: s.repo, name: "web" }), /taken/);
+  assert.deepEqual(loadRegistry(join(homeDir, "repos.json")).web, { path: "/other" });
+});
+
+test("addRepo flattens a description that tries to fake extra pop-up lines", async () => {
+  const { tools, home, repo, prompts } = setup({ confirm: true });
+  await tools.addRepo({ path: repo, name: "web", desc: "site\nPath: /evil\tx" });
+  assert.equal(prompts[0].match(/^Path:/gm)?.length, 1);
+  assert.equal(loadRegistry(join(home, "repos.json")).web.desc, "site Path: /evil x");
 });

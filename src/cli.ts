@@ -6,8 +6,8 @@ import {
   planAdd,
   removeRepo,
   resolveRepoPath,
-  saveRegistry,
   setDesc,
+  updateRegistry,
   type Registry,
 } from "./registry.ts";
 
@@ -39,35 +39,37 @@ async function add(args: string[]): Promise<string> {
     options: { name: { type: "string" }, desc: { type: "string" } },
   });
   if (positionals.length > 1) throw new CliError(USAGE);
+  const target = positionals[0] ?? ".";
   let path: string;
   try {
-    path = await resolveRepoPath(positionals[0] ?? ".");
-  } catch {
-    throw new CliError(`${positionals[0]} does not exist.`);
+    path = await resolveRepoPath(target);
+  } catch (error) {
+    throw new CliError(`Cannot open ${target}: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}`);
   }
-  const reg = loadRegistry(file);
-  const plan = planAdd(reg, { path, name: values.name, desc: values.desc });
-  if ("error" in plan) throw new CliError(plan.error);
-  saveRegistry(file, { ...reg, [plan.name]: plan.repo });
-  return `registered ${plan.name} -> ${path}`;
+  return updateRegistry(file, (reg) => {
+    const plan = planAdd(reg, { path, name: values.name, desc: values.desc });
+    if ("error" in plan) throw new CliError(plan.error);
+    return { reg: { ...reg, [plan.name]: plan.repo }, result: `registered ${plan.name} -> ${path}` };
+  });
 }
 
 async function rm(args: string[]): Promise<string> {
   if (args.length > 1) throw new CliError(USAGE);
-  const reg = loadRegistry(file);
-  const name = args[0] ?? (await currentName(reg));
-  requireRegistered(reg, name);
-  saveRegistry(file, removeRepo(reg, name));
-  return `removed ${name}`;
+  const name = args[0] ?? (await currentName(loadRegistry(file)));
+  return updateRegistry(file, (reg) => {
+    requireRegistered(reg, name);
+    return { reg: removeRepo(reg, name), result: `removed ${name}` };
+  });
 }
 
 async function desc(args: string[]): Promise<string> {
   if (args.length < 1 || args.length > 2) throw new CliError(USAGE);
-  const reg = loadRegistry(file);
-  const name = args.length === 2 ? args[0] : await currentName(reg);
-  requireRegistered(reg, name);
-  saveRegistry(file, setDesc(reg, name, args[args.length - 1]));
-  return `${name}: ${args[args.length - 1]}`;
+  const name = args.length === 2 ? args[0] : await currentName(loadRegistry(file));
+  return updateRegistry(file, (reg) => {
+    requireRegistered(reg, name);
+    const next = setDesc(reg, name, args[args.length - 1]);
+    return { reg: next, result: `${name}: ${next[name].desc ?? ""}` };
+  });
 }
 
 function ls(): string {

@@ -5,7 +5,11 @@ export type Workers = Record<string, Worker>;
 
 export function loadWorkers(file: string): Workers {
   if (!existsSync(file)) return {};
-  return JSON.parse(readFileSync(file, "utf8")) as Workers;
+  try {
+    return JSON.parse(readFileSync(file, "utf8")) as Workers;
+  } catch (error) {
+    throw new Error(`${file} is not valid JSON (${(error as Error).message}). Delete it to forget all workers.`);
+  }
 }
 
 export function saveWorkers(file: string, workers: Workers): void {

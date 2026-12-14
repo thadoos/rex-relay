@@ -2,6 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { realRex, relaySession, type Exec } from "../src/rex.ts";
 import { realClaude } from "../src/claude.ts";
+import { ExecError } from "../src/exec.ts";
+import { resolveOnPath } from "../src/which.ts";
 
 const recorder = (replies: Record<string, string>) => {
   const calls: string[][] = [];
@@ -30,7 +32,7 @@ test("windowIds lists the session's windows", async () => {
     "window ls": JSON.stringify({ session_id: "session:s", windows: [{ window_id: "window:1" }, { window_id: "window:2" }] }),
   });
   const ids = await realRex("/rex", exec).windowIds("session:s");
-  assert.deepEqual([...ids], ["window:1", "window:2"]);
+  assert.deepEqual([...ids!], ["window:1", "window:2"]);
 });
 
 test("capture and closeTab target the session and window", async () => {
@@ -71,4 +73,20 @@ test("claude.live parses agents --json", async () => {
   const { calls, exec } = recorder({ agents: JSON.stringify(rows) });
   assert.deepEqual(await realClaude("claude", exec).live(), rows);
   assert.deepEqual(calls[0], ["claude", "agents", "--json"]);
+});
+
+test("windowIds returns null when Rex says the session was not found", async () => {
+  const exec: Exec = async () => { throw new ExecError('session target "x" not found', 3); };
+  assert.equal(await realRex("/rex", exec).windowIds("x"), null);
+});
+
+test("windowIds passes other Rex errors through", async () => {
+  const exec: Exec = async () => { throw new ExecError("timeout", 1); };
+  await assert.rejects(realRex("/rex", exec).windowIds("x"), /timeout/);
+});
+
+test("resolveOnPath finds an executable on PATH", () => {
+  assert.equal(resolveOnPath("sh", "/nope:/bin"), "/bin/sh");
+  assert.equal(resolveOnPath("/bin/sh", ""), "/bin/sh");
+  assert.throws(() => resolveOnPath("no-such-binary-xyz", "/bin"), /not found on PATH/);
 });

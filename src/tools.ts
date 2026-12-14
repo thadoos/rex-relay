@@ -1,7 +1,7 @@
 import type { Claude, LiveSession } from "./claude.ts";
-import type { Rex } from "./rex.ts";
+import { isMissingSession, type Rex } from "./rex.ts";
 import { reposFile, workersFile } from "./paths.ts";
-import { loadRegistry, planAdd, resolveRepoPath, saveRegistry } from "./registry.ts";
+import { loadRegistry, planAdd, resolveRepoPath, updateRegistry } from "./registry.ts";
 import { loadWorkers, nextWorkerName, saveWorkers, type Workers } from "./workers.ts";
 
 export const REPORT_RULE =
@@ -14,7 +14,7 @@ const INSTRUCTION_PREVIEW = 120;
 export type ToolDeps = {
   rex: Rex;
   claude: Claude;
-  session: string;
+  session(fresh?: boolean): Promise<string>;
   home: string;
   confirm(message: string): Promise<boolean>;
   claudeBin?: string;
@@ -34,16 +34,44 @@ export function makeTools(deps: ToolDeps) {
       return result;
     };
 
+  const unreachable = (error: unknown) =>
+    new Error(`Rex is not reachable: ${error instanceof Error ? error.message : String(error)}`);
+
+  const rexSession = async (fresh = false): Promise<string> => {
+    try {
+      return await deps.session(fresh);
+    } catch (error) {
+      throw unreachable(error);
+    }
+  };
+
+  async function openWorkerTab(o: { label: string; cwd: string; argv: string[] }) {
+    const session = await rexSession();
+    try {
+      return { session, ...(await deps.rex.openTab({ session, ...o })) };
+    } catch (error) {
+      if (!isMissingSession(error)) throw unreachable(error);
+    }
+    const fresh = await rexSession(true);
+    try {
+      return { session: fresh, ...(await deps.rex.openTab({ session: fresh, ...o })) };
+    } catch (error) {
+      throw unreachable(error);
+    }
+  }
+
   async function reconcile(): Promise<Workers> {
     const workers = loadWorkers(workersPath);
     const sessions = [...new Set(Object.values(workers).map((w) => w.session))];
     const open = new Set<string>();
     for (const session of sessions) {
+      let ids: Set<string> | null;
       try {
-        for (const id of await deps.rex.windowIds(session)) open.add(id);
-      } catch {
-        continue;
+        ids = await deps.rex.windowIds(session);
+      } catch (error) {
+        throw unreachable(error);
       }
+      for (const id of ids ?? []) open.add(id);
     }
     const kept: Workers = {};
     for (const [name, w] of Object.entries(workers)) if (open.has(w.windowId)) kept[name] = w;
@@ -75,15 +103,16 @@ export function makeTools(deps: ToolDeps) {
       } catch {
         return `${req.path} does not exist. Nothing registered.`;
       }
-      const reg = loadRegistry(registryPath);
-      const plan = planAdd(reg, { ...req, path });
-      if ("error" in plan) return `${plan.error} Nothing registered.`;
-      const accepted = await deps.confirm(
-        `Register repo ${plan.name} at ${path}${plan.repo.desc ? ` (${plan.repo.desc})` : ""}?`,
-      );
-      if (!accepted) return `The user did not confirm. ${plan.name} was not registered.`;
-      saveRegistry(registryPath, { ...loadRegistry(registryPath), [plan.name]: plan.repo });
-      return `registered ${plan.name} -> ${path}`;
+      const plan = planAdd(loadRegistry(registryPath), { ...req, path });
+      if ("error" in plan) return `${plan.error.replace("with --name", "with the name argument")} Nothing registered.`;
+      const lines = ["Register this repo?", `Name: ${plan.name}`, `Path: ${path}`];
+      if (plan.repo.desc) lines.push(`Description: ${plan.repo.desc}`);
+      if (!(await deps.confirm(lines.join("\n")))) return `The user did not confirm. ${plan.name} was not registered.`;
+      return updateRegistry(registryPath, (reg) => {
+        const again = planAdd(reg, { ...req, path, name: plan.name });
+        if ("error" in again) return { reg, result: `${again.error} Nothing registered.` };
+        return { reg: { ...reg, [again.name]: again.repo }, result: `registered ${again.name} -> ${path}` };
+      });
     }),
 
     start: serial(async ({ repo, instruction }: { repo: string; instruction: string }) => {
@@ -98,10 +127,10 @@ export function makeTools(deps: ToolDeps) {
       const name = nextWorkerName(repo, taken);
       const siblings = Object.keys(workers).filter((n) => workers[n].repo === repo);
       const argv = [deps.claudeBin ?? "claude", "--no-chrome", "--name", name, "--append-system-prompt", REPORT_RULE, "--", instruction];
-      const { windowId } = await deps.rex.openTab({ session: deps.session, label: name, cwd: reg[repo].path, argv });
+      const { session, windowId } = await openWorkerTab({ label: name, cwd: reg[repo].path, argv });
       saveWorkers(workersPath, {
         ...workers,
-        [name]: { repo, session: deps.session, windowId, instruction, startedAt: new Date().toISOString() },
+        [name]: { repo, session, windowId, instruction, startedAt: new Date().toISOString() },
       });
       const warning = siblings.length
         ? ` Note: ${siblings.join(", ")} also work in this repo and share the same checkout.`

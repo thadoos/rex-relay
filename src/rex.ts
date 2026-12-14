@@ -1,4 +1,4 @@
-import { realExec, type Exec } from "./exec.ts";
+import { ExecError, realExec, type Exec } from "./exec.ts";
 
 export type { Exec } from "./exec.ts";
 
@@ -9,7 +9,7 @@ export interface Rex {
   openTab(o: { session: string; label: string; cwd: string; argv: string[] }): Promise<{ windowId: string }>;
   closeTab(session: string, windowId: string): Promise<void>;
   capture(session: string, windowId: string): Promise<string>;
-  windowIds(session: string): Promise<Set<string>>;
+  windowIds(session: string): Promise<Set<string> | null>;
   sessionOf(target: string): Promise<string>;
   ensureSession(label: string, cwd: string): Promise<string>;
 }
@@ -34,7 +34,12 @@ export function realRex(bin: string = DEFAULT_REX, exec: Exec = realExec): Rex {
       return exec(bin, ["capture", "-s", session, "-w", windowId, "--trim"]);
     },
     async windowIds(session) {
-      return new Set((await windows(session)).windows.map((w) => w.window_id));
+      try {
+        return new Set((await windows(session)).windows.map((w) => w.window_id));
+      } catch (error) {
+        if (isMissingSession(error)) return null;
+        throw error;
+      }
     },
     async sessionOf(target) {
       return (await windows(target)).session_id;
@@ -50,4 +55,8 @@ export function realRex(bin: string = DEFAULT_REX, exec: Exec = realExec): Rex {
 export async function relaySession(env: NodeJS.ProcessEnv, rex: Rex, home: string): Promise<string> {
   if (env.REX_BLOCK) return rex.sessionOf(env.REX_BLOCK);
   return rex.ensureSession(FALLBACK_SESSION_LABEL, home);
+}
+
+export function isMissingSession(error: unknown): boolean {
+  return error instanceof ExecError && error.exitCode === 3 && /not found/.test(error.message);
 }

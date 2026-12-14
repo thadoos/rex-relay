@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, symlinkSync, realpathSync } from "node:fs";
+import { mkdtempSync, mkdirSync, symlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -13,6 +13,7 @@ import {
   resolveRepoPath,
   saveRegistry,
   setDesc,
+  updateRegistry,
   type Registry,
 } from "../src/registry.ts";
 
@@ -88,4 +89,32 @@ test("removeRepo, setDesc and findByPath", () => {
   assert.equal(findByPath(reg, "/z"), undefined);
   assert.deepEqual(removeRepo(reg, "api"), { web: { path: "/w" } });
   assert.deepEqual(setDesc(reg, "web", "site").web, { path: "/w", desc: "site" });
+});
+
+test("planAdd collapses whitespace in the description and caps its length", () => {
+  const r = planAdd({}, { path: "/a/x", desc: "one\n two\t" + "z".repeat(300) });
+  assert.ok(!("error" in r));
+  if (!("error" in r)) {
+    assert.ok(r.repo.desc!.startsWith("one two z"));
+    assert.equal(r.repo.desc!.length, 200);
+  }
+});
+
+test("updateRegistry writes the result of the change", () => {
+  const file = join(tmp(), "repos.json");
+  saveRegistry(file, { a: { path: "/a" } });
+  assert.equal(updateRegistry(file, (reg) => ({ reg: { ...reg, b: { path: "/b" } }, result: "ok" })), "ok");
+  assert.deepEqual(Object.keys(loadRegistry(file)), ["a", "b"]);
+});
+
+test("updateRegistry fails clearly while another writer holds the lock", () => {
+  const file = join(tmp(), "repos.json");
+  mkdirSync(`${file}.lock`);
+  assert.throws(() => updateRegistry(file, (reg) => ({ reg, result: null }), { waitMs: 50 }), /locked/);
+});
+
+test("loadRegistry names the file when it is not valid JSON", () => {
+  const file = join(tmp(), "repos.json");
+  writeFileSync(file, "{oops");
+  assert.throws(() => loadRegistry(file), new RegExp(file));
 });
