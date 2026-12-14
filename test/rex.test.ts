@@ -15,33 +15,146 @@ const recorder = (replies: Record<string, string>) => {
   return { calls, exec };
 };
 
-test("openTab passes the command after -- untouched, with no shell", async () => {
+const args = (calls: string[][]) => calls.map((c) => c.slice(1));
+
+test("openTab passes the command after -- untouched, with no shell, and labels the pane", async () => {
   const { calls, exec } = recorder({ "window new": JSON.stringify({ window_id: "window:1", block_ids: ["block:1"] }) });
-  const rex = realRex("/rex", exec);
   const argv = ["claude", "--name", "api", "--", "--x 'y' $(id)\nnext"];
-  const r = await rex.openTab({ session: "session:s", label: "api", cwd: "/code/api", argv });
-  assert.deepEqual(r, { windowId: "window:1" });
-  assert.deepEqual(calls[0], [
-    "/rex", "window", "new", "api", "-s", "session:s", "-c", "/code/api",
-    "--focus=false", "--shell=none", "--json", "--", ...argv,
+  const r = await realRex("/rex", exec).openTab({ session: "session:s", label: "api", cwd: "/code/api", argv });
+  assert.deepEqual(r, { windowId: "window:1", blockId: "block:1" });
+  assert.deepEqual(args(calls), [
+    ["window", "new", "api", "-s", "session:s", "-c", "/code/api", "--focus=false", "--shell=none", "--json", "--", ...argv],
+    ["block", "rename", "-s", "session:s", "block:1", "api"],
   ]);
 });
 
-test("windowIds lists the session's windows", async () => {
+test("blocks lists each pane with its tab and label, in Rex's order", async () => {
   const { exec } = recorder({
-    "window ls": JSON.stringify({ session_id: "session:s", windows: [{ window_id: "window:1" }, { window_id: "window:2" }] }),
+    "block ls": JSON.stringify({ blocks: [
+      { block_id: "block:1", window_id: "window:1", label: "api" },
+      { block_id: "block:2", window_id: "window:1", label: "shell" },
+    ] }),
   });
-  const ids = await realRex("/rex", exec).windowIds("session:s");
-  assert.deepEqual([...ids!], ["window:1", "window:2"]);
+  const map = await realRex("/rex", exec).blocks("session:s");
+  assert.deepEqual([...map!], [
+    ["block:1", { windowId: "window:1", label: "api" }],
+    ["block:2", { windowId: "window:1", label: "shell" }],
+  ]);
 });
 
-test("capture and closeTab target the session and window", async () => {
+test("program reports the pane's foreground program and folder", async () => {
+  const { calls, exec } = recorder({
+    "block call": JSON.stringify({ child: { name: "login" }, foreground: { name: "node", cwd: "/code/api" } }),
+  });
+  assert.deepEqual(await realRex("/rex", exec).program("session:s", "block:1"), { name: "node", cwd: "/code/api" });
+  assert.deepEqual(args(calls)[0], ["block", "call", "-s", "session:s", "-b", "block:1", "process"]);
+});
+
+test("program reports nothing when the pane has no foreground program", async () => {
+  const { exec } = recorder({ "block call": JSON.stringify({ last_exit: 0 }) });
+  assert.deepEqual(await realRex("/rex", exec).program("session:s", "block:1"), {});
+});
+
+test("blocks returns null when Rex says the session was not found", async () => {
+  const exec: Exec = async () => { throw new ExecError('session target "x" not found', 3); };
+  assert.equal(await realRex("/rex", exec).blocks("x"), null);
+});
+
+test("blocks passes other Rex errors through", async () => {
+  const exec: Exec = async () => { throw new ExecError("timeout", 1); };
+  await assert.rejects(realRex("/rex", exec).blocks("x"), /timeout/);
+});
+
+test("capture and closeBlock target the pane", async () => {
   const { calls, exec } = recorder({ capture: "screen\n" });
   const rex = realRex("/rex", exec);
-  assert.equal(await rex.capture("session:s", "window:1"), "screen\n");
-  await rex.closeTab("session:s", "window:1");
-  assert.deepEqual(calls[0].slice(1), ["capture", "-s", "session:s", "-w", "window:1", "--trim"]);
-  assert.deepEqual(calls[1].slice(1), ["window", "close", "-s", "session:s", "window:1"]);
+  assert.equal(await rex.capture("session:s", "block:1"), "screen\n");
+  await rex.closeBlock("session:s", "block:1");
+  assert.deepEqual(args(calls), [
+    ["capture", "-s", "session:s", "-b", "block:1", "--trim"],
+    ["block", "close", "-s", "session:s", "block:1"],
+  ]);
+});
+
+test("focusBlock focuses the pane and asks a connected Rex app to show its tab", async () => {
+  const { calls, exec } = recorder({
+    "client ls": JSON.stringify({
+      clients: [
+        { client_id: "client:app", info: { kind: "app" }, connection_state: "connected" },
+        { client_id: "client:cli", info: { kind: "cli" }, connection_state: "connected" },
+        { client_id: "client:old", info: { kind: "app" }, connection_state: "disconnected" },
+      ],
+    }),
+  });
+  assert.equal(await realRex("/rex", exec).focusBlock("session:s", "block:1", "window:1"), "shown");
+  assert.deepEqual(args(calls), [
+    ["focus", "-s", "session:s", "block:1"],
+    ["client", "ls", "--json"],
+    ["-C", "client:app", "do", "session.select", "session_id=session:s", "window_id=window:1"],
+  ]);
+});
+
+test("focusBlock reports when the Rex app does not accept actions", async () => {
+  const exec: Exec = async (_bin, a) => {
+    if (a[0] === "client") return JSON.stringify({ clients: [{ client_id: "client:app", info: { kind: "app" }, connection_state: "connected" }] });
+    if (a[0] === "-C") throw new ExecError("Rex.app is not accepting actions. Turn on Remote Control in its Settings under General.", 1);
+    return "";
+  };
+  assert.equal(await realRex("/rex", exec).focusBlock("session:s", "block:1", "window:1"), "app-locked");
+});
+
+test("focusBlock reports when no Rex app is connected", async () => {
+  const exec: Exec = async (_bin, a) => (a[0] === "client" ? JSON.stringify({ clients: [] }) : "");
+  assert.equal(await realRex("/rex", exec).focusBlock("session:s", "block:1", "window:1"), "no-app");
+});
+
+test("moveBlock, swapBlocks and zoomBlock map to rex move, swap and zoom", async () => {
+  const { calls, exec } = recorder({});
+  const rex = realRex("/rex", exec);
+  await rex.moveBlock("session:s", "block:1", "below", "block:2", 30);
+  await rex.moveBlock("session:s", "block:1", "right", "block:2");
+  await rex.swapBlocks("session:s", "block:1", "block:2");
+  await rex.zoomBlock("session:s", "block:1", true);
+  await rex.zoomBlock("session:s", "block:1", false);
+  assert.deepEqual(args(calls), [
+    ["move", "-s", "session:s", "block:1", "below", "block:2", "--ratio", "30"],
+    ["move", "-s", "session:s", "block:1", "right", "block:2"],
+    ["swap", "-s", "session:s", "block:1", "block:2"],
+    ["zoom", "-s", "session:s", "block:1", "--on"],
+    ["zoom", "-s", "session:s", "block:1", "--off"],
+  ]);
+});
+
+test("moveToNewTab moves the pane next to a temporary pane in a new tab, then closes the temporary pane", async () => {
+  const { calls, exec } = recorder({ "window new": JSON.stringify({ window_id: "window:9", block_ids: ["block:tmp"] }) });
+  await realRex("/rex", exec).moveToNewTab("session:s", "block:1", "api", "/code/api");
+  assert.deepEqual(args(calls), [
+    ["window", "new", "api", "-s", "session:s", "-c", "/code/api", "--focus=false", "--json"],
+    ["move", "-s", "session:s", "block:1", "right", "block:tmp"],
+    ["block", "close", "-s", "session:s", "block:tmp"],
+  ]);
+});
+
+test("openTerminal as a split beside a pane runs no command when none is given", async () => {
+  const { calls, exec } = recorder({ split: JSON.stringify({ block_ids: ["block:new"] }) });
+  const r = await realRex("/rex", exec).openTerminal({
+    session: "session:s", cwd: "/code", label: "shell", anchor: { blockId: "block:1", side: "below", ratio: 40 },
+  });
+  assert.deepEqual(r, { blockId: "block:new", windowId: undefined });
+  assert.deepEqual(args(calls)[0], [
+    "split", "-s", "session:s", "-b", "block:1", "--split=below", "-c", "/code", "--label", "shell", "--focus=false", "--json", "--ratio", "40",
+  ]);
+});
+
+test("openTerminal as a new tab passes the command after -- through the login shell", async () => {
+  const { calls, exec } = recorder({ "window new": JSON.stringify({ window_id: "window:2", block_ids: ["block:2"] }) });
+  const argv = ["/bin/zsh", "-c", 'eval "$1"; exec "$0" -il', "/bin/zsh", "npm run dev"];
+  const r = await realRex("/rex", exec).openTerminal({ session: "session:s", cwd: "/code", label: "dev", argv });
+  assert.deepEqual(r, { blockId: "block:2", windowId: "window:2" });
+  assert.deepEqual(args(calls), [
+    ["window", "new", "dev", "-s", "session:s", "-c", "/code", "--focus=false", "--json", "--", ...argv],
+    ["block", "rename", "-s", "session:s", "block:2", "dev"],
+  ]);
 });
 
 test("relaySession uses the session holding REX_BLOCK", async () => {
@@ -73,16 +186,6 @@ test("claude.live parses agents --json", async () => {
   const { calls, exec } = recorder({ agents: JSON.stringify(rows) });
   assert.deepEqual(await realClaude("claude", exec).live(), rows);
   assert.deepEqual(calls[0], ["claude", "agents", "--json"]);
-});
-
-test("windowIds returns null when Rex says the session was not found", async () => {
-  const exec: Exec = async () => { throw new ExecError('session target "x" not found', 3); };
-  assert.equal(await realRex("/rex", exec).windowIds("x"), null);
-});
-
-test("windowIds passes other Rex errors through", async () => {
-  const exec: Exec = async () => { throw new ExecError("timeout", 1); };
-  await assert.rejects(realRex("/rex", exec).windowIds("x"), /timeout/);
 });
 
 test("resolveOnPath finds an executable on PATH", () => {

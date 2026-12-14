@@ -11,10 +11,17 @@ import { loadRegistry, saveRegistry } from "../src/registry.ts";
 import type { Rex } from "../src/rex.ts";
 
 const rex: Rex = {
-  openTab: async () => ({ windowId: "window:1" }),
-  closeTab: async () => {},
+  openTab: async () => ({ windowId: "window:1", blockId: "block:1" }),
+  blocks: async () => new Map([["block:1", { windowId: "window:1", label: "api" }]]),
+  program: async () => ({ name: "zsh" }),
   capture: async () => "",
-  windowIds: async () => new Set(["window:1"]) as Set<string> | null,
+  closeBlock: async () => {},
+  focusBlock: async () => "shown" as const,
+  moveBlock: async () => {},
+  swapBlocks: async () => {},
+  zoomBlock: async () => {},
+  moveToNewTab: async () => {},
+  openTerminal: async () => ({ blockId: "block:2", windowId: "window:2" }),
   sessionOf: async () => "session:s",
   ensureSession: async () => "session:s",
 };
@@ -34,10 +41,12 @@ const connect = async (answer?: ElicitResult) => {
   return { client, call, home };
 };
 
-test("the server exposes exactly the six relay tools", async () => {
+test("the server exposes exactly the fifteen relay tools", async () => {
   const { client } = await connect();
   const names = (await client.listTools()).tools.map((t) => t.name).sort();
-  assert.deepEqual(names, ["add_repo", "logs", "repos", "sessions", "start", "stop"]);
+  assert.deepEqual(names, [
+    "add_repo", "close_pane", "focus", "logs", "open_pane", "own_tab", "panes", "place", "repos", "sessions", "show_all", "start", "stop", "swap", "zoom",
+  ]);
 });
 
 test("start works through the protocol", async () => {
@@ -52,13 +61,26 @@ test("add_repo saves nothing when the pop-up is declined", async () => {
   assert.equal(loadRegistry(join(home, "repos.json")).web, undefined);
 });
 
-test("add_repo saves only when the pop-up is accepted with confirm true", async () => {
-  const { call, home } = await connect({ action: "accept", content: { confirm: false } });
+test("add_repo saves when the pop-up is accepted, and the pop-up asks for no fields", async () => {
+  let schema: unknown;
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "relay-srv-")));
+  const server = createRelayServer({ rex, claude: { live: async () => [] }, session: async () => "session:s", home });
+  const client = new Client({ name: "test", version: "0" }, { capabilities: { elicitation: {} } });
+  client.setRequestHandler(ElicitRequestSchema, async (req) => {
+    schema = "requestedSchema" in req.params ? req.params.requestedSchema : undefined;
+    return { action: "accept", content: {} };
+  });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(a), client.connect(b)]);
+  await client.callTool({ name: "add_repo", arguments: { path: tmpdir(), name: "web" } });
+  assert.deepEqual(schema, { type: "object", properties: {} });
+  assert.ok(loadRegistry(join(home, "repos.json")).web);
+});
+
+test("add_repo saves nothing when the pop-up is cancelled", async () => {
+  const { call, home } = await connect({ action: "cancel" });
   await call("add_repo", { path: tmpdir(), name: "web" });
   assert.equal(loadRegistry(join(home, "repos.json")).web, undefined);
-  const yes = await connect({ action: "accept", content: { confirm: true } });
-  await yes.call("add_repo", { path: tmpdir(), name: "web" });
-  assert.ok(loadRegistry(join(yes.home, "repos.json")).web);
 });
 
 test("add_repo without pop-up support registers nothing and says to use relay-repos", async () => {
@@ -85,4 +107,54 @@ test("start rejects an unknown effort level", async () => {
   const { call } = await connect();
   const out = await call("start", { repo: "api", instruction: "hi", effort: "extreme" });
   assert.equal(out.isError, true);
+});
+
+test("place rejects an unknown side and an out-of-range size", async () => {
+  const { call } = await connect();
+  assert.equal((await call("place", { worker: "api", next_to: "me", side: "diagonal" })).isError, true);
+  assert.equal((await call("place", { worker: "api", next_to: "me", ratio: 100 })).isError, true);
+});
+
+test("open_pane asks with a choice pop-up for a new command and runs it once", async () => {
+  let schema: unknown;
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "relay-srv-")));
+  saveRegistry(join(home, "repos.json"), { api: { path: "/code/api" } });
+  const opened: string[][] = [];
+  const server = createRelayServer({
+    rex: { ...rex, openTerminal: async (o) => { opened.push(o.argv ?? []); return { blockId: "block:2" }; } },
+    claude: { live: async () => [] }, session: async () => "session:s", home,
+  });
+  const client = new Client({ name: "test", version: "0" }, { capabilities: { elicitation: {} } });
+  client.setRequestHandler(ElicitRequestSchema, async (req) => {
+    schema = "requestedSchema" in req.params ? req.params.requestedSchema : undefined;
+    return { action: "accept", content: { choice: "Run once" } };
+  });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(a), client.connect(b)]);
+  await client.callTool({ name: "open_pane", arguments: { repo: "api", command: "npm test" } });
+  assert.deepEqual((schema as { properties: { choice: { enum: string[] } } }).properties.choice.enum, ["Run once", "Run and save as test"]);
+  assert.equal(opened[0].at(-1), "npm test");
+  assert.equal(loadRegistry(join(home, "repos.json")).api.commands, undefined);
+});
+
+test("open_pane runs nothing when the choice pop-up is declined", async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "relay-srv-")));
+  saveRegistry(join(home, "repos.json"), { api: { path: "/code/api" } });
+  let opened = 0;
+  const server = createRelayServer({
+    rex: { ...rex, openTerminal: async () => { opened++; return { blockId: "block:2" }; } },
+    claude: { live: async () => [] }, session: async () => "session:s", home,
+  });
+  const client = new Client({ name: "test", version: "0" }, { capabilities: { elicitation: {} } });
+  client.setRequestHandler(ElicitRequestSchema, async () => ({ action: "decline" }));
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(a), client.connect(b)]);
+  await client.callTool({ name: "open_pane", arguments: { repo: "api", command: "npm test" } });
+  assert.equal(opened, 0);
+});
+
+test("panes and close_pane work through the protocol, and close_pane asks with a pop-up", async () => {
+  const { call } = await connect({ action: "decline" });
+  assert.match((await call("panes", {})).text, /Tab 1/);
+  assert.match((await call("close_pane", { pane: "api" })).text, /did not confirm/);
 });

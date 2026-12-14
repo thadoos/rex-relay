@@ -28,6 +28,7 @@ const server = createRelayServer({
   rex,
   claude: realClaude(claudeBin),
   session,
+  relayBlock: process.env.REX_BLOCK,
   home: relayHome(),
   claudeBin,
 });

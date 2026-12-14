@@ -1,8 +1,9 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { EFFORTS, makeTools, MAX_LOG_LINES, type Effort, type ToolDeps } from "./tools.ts";
+import { SIDES, type Side } from "./rex.ts";
 
-export type ServerDeps = Omit<ToolDeps, "confirm">;
+export type ServerDeps = Omit<ToolDeps, "confirm" | "choose">;
 
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
 
@@ -21,18 +22,27 @@ export function createRelayServer(deps: ServerDeps): McpServer {
     if (!server.server.getClientCapabilities()?.elicitation) {
       throw new Error("This Claude Code session cannot show confirmation pop-ups. Nothing registered. Ask the user to run relay-repos add instead.");
     }
+    const r = await server.server.elicitInput({ message, requestedSchema: { type: "object", properties: {} } });
+    return r.action === "accept";
+  };
+
+  const choose = async (message: string, options: string[]): Promise<string | null> => {
+    if (!server.server.getClientCapabilities()?.elicitation) {
+      throw new Error("This Claude Code session cannot show confirmation pop-ups. Nothing run. Save the command with relay-repos cmd add instead.");
+    }
     const r = await server.server.elicitInput({
       message,
       requestedSchema: {
         type: "object",
-        properties: { confirm: { type: "boolean", title: "Register it" } },
-        required: ["confirm"],
+        properties: { choice: { type: "string", title: "Choose", enum: options } },
+        required: ["choice"],
       },
     });
-    return r.action === "accept" && r.content?.confirm === true;
+    const choice = r.action === "accept" ? r.content?.choice : undefined;
+    return typeof choice === "string" && options.includes(choice) ? choice : null;
   };
 
-  const tools = makeTools({ ...deps, confirm });
+  const tools = makeTools({ ...deps, confirm, choose });
 
   server.registerTool(
     "repos",
@@ -69,16 +79,91 @@ export function createRelayServer(deps: ServerDeps): McpServer {
     { description: "List live workers with their repo, status, and starting instruction." },
     guarded(() => tools.sessions()),
   );
+  const paneName = z.string().describe('A pane name from the panes tool: a worker, a pane the relay opened, one of the user\'s panes, or "me" for the relay\'s own pane');
+  const side = z.enum(SIDES).optional().describe("Where to put it; default right");
+  const ratio = z.number().int().min(1).max(99).optional().describe("Percent of the split for the moved or new pane; default 50");
+
   server.registerTool(
     "logs",
     {
-      description: "Show the last lines of a worker's terminal.",
+      description: "Show the last lines of a pane's terminal.",
+      inputSchema: { pane: paneName, lines: z.number().int().min(1).max(MAX_LOG_LINES).optional() },
+    },
+    guarded((a: { pane: string; lines?: number }) => tools.logs(a)),
+  );
+  server.registerTool(
+    "focus",
+    {
+      description: "Bring a pane's Rex tab to the front so the user can see it or answer its prompt. Changes only what is shown.",
+      inputSchema: { pane: paneName },
+    },
+    guarded((a: { pane: string }) => tools.focus(a)),
+  );
+  server.registerTool(
+    "place",
+    {
+      description: "Move a pane next to another pane, in the same tab. Layout only.",
+      inputSchema: { pane: paneName, next_to: paneName, side, ratio },
+    },
+    guarded((a: { pane: string; next_to: string; side?: Side; ratio?: number }) => tools.place(a)),
+  );
+  server.registerTool(
+    "own_tab",
+    { description: "Move a pane back into a tab of its own. Layout only.", inputSchema: { pane: paneName } },
+    guarded((a: { pane: string }) => tools.ownTab(a)),
+  );
+  server.registerTool(
+    "zoom",
+    {
+      description: "Make a pane fill its tab (on, the default) or restore the split (on: false). Layout only.",
+      inputSchema: { pane: paneName, on: z.boolean().optional() },
+    },
+    guarded((a: { pane: string; on?: boolean }) => tools.zoom(a)),
+  );
+  server.registerTool(
+    "swap",
+    {
+      description: "Swap the positions of two panes. Layout only.",
+      inputSchema: { pane: paneName, other: paneName },
+    },
+    guarded((a: { pane: string; other: string }) => tools.swap(a)),
+  );
+  server.registerTool(
+    "show_all",
+    { description: "Put every worker into one tab in a two-column grid and show it. Layout only." },
+    guarded(() => tools.showAll()),
+  );
+  server.registerTool(
+    "open_pane",
+    {
+      description:
+        "Open a terminal in a registered repo, as a new tab or beside a pane (next_to), optionally running a command. A command saved for that repo runs directly; any other command text asks the user first (run once, or run and save). The relay never types into the terminal.",
       inputSchema: {
-        worker: z.string(),
-        lines: z.number().int().min(1).max(MAX_LOG_LINES).optional(),
+        repo: z.string().optional().describe("Registered repo to open it in; defaults to next_to's repo"),
+        next_to: paneName.optional().describe('Worker name or "me" to split beside; omit for a new tab'),
+        side,
+        ratio,
+        command: z.string().optional().describe("A saved command name for that repo, or the user's exact command text"),
+        save_as: z.string().optional().describe("Name to offer for saving a new command"),
       },
     },
-    guarded((a: { worker: string; lines?: number }) => tools.logs(a)),
+    guarded((a: { repo?: string; next_to?: string; side?: Side; ratio?: number; command?: string; save_as?: string }) => tools.openPane(a)),
+  );
+  server.registerTool(
+    "panes",
+    {
+      description: "List every pane in the relay's Rex tabs: the relay (me), workers, panes the relay opened and the user's own panes, with what each is running and where.",
+      inputSchema: {},
+    },
+    guarded(() => tools.panes()),
+  );
+  server.registerTool(
+    "close_pane",
+    {
+      description: "Close a pane that is not a worker. An idle shell the relay opened closes at once; any other pane asks the user in a pop-up first. Use only when the user asks.",
+      inputSchema: { pane: paneName },
+    },
+    guarded((a: { pane: string }) => tools.closePane(a)),
   );
   server.registerTool(
     "stop",
