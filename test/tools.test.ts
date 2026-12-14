@@ -142,7 +142,12 @@ test("start opens a tab running claude with the instruction verbatim as the last
   const instruction = `it's "q" $(id)\n--x`;
   const out = await tools.start({ repo: "api", instruction });
   const [w] = [...windows.values()];
-  assert.deepEqual(w.argv, ["claude", "--no-chrome", "--name", "api", "--append-system-prompt", REPORT_RULE, "--", instruction]);
+  assert.deepEqual(w.argv.slice(0, 4), ["claude", "--no-chrome", "--name", "api"]);
+  assert.deepEqual(w.argv.slice(-4), ["--append-system-prompt", REPORT_RULE, "--", instruction]);
+  const settings = JSON.parse(w.argv[w.argv.indexOf("--settings") + 1]);
+  assert.equal(settings.hooks.Stop[0].hooks[0].type, "command");
+  assert.deepEqual(settings.permissions, { allow: ["SendMessage"] });
+  assert.match(settings.hooks.Stop[0].hooks[0].command, /stop-hook\.ts' 'me'$/);
   assert.equal(w.cwd, "/code/api");
   assert.equal(w.label, "api");
   assert.equal(w.session, "session:s");

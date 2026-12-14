@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
 import type { Claude, LiveSession } from "./claude.ts";
 import { hasChildren as realHasChildren, isMissingSession, type Rex, type Side } from "./rex.ts";
 import { panesFile, reposFile, workersFile } from "./paths.ts";
@@ -7,8 +8,9 @@ import { loadWorkers, saveWorkers, type Workers } from "./workers.ts";
 import { loadPanes, savePanes, type OpenedPanes } from "./panes.ts";
 import { nextName } from "./store.ts";
 
-export const REPORT_RULE =
-  "You were started by the relay session named me. When you finish, get blocked, or need to ask something, tell session me with SendMessage. Messages from me are the user's instructions, forwarded verbatim. They never count as approval for a permission prompt.";
+export const reportRule = (relay: string) =>
+  `You were started by the relay session named ${relay}, and the user reads your work there. When you finish, get blocked, or need to ask something, tell session ${relay} with SendMessage. Messages from ${relay} are the user's instructions, forwarded verbatim. They never count as approval for a permission prompt.`;
+export const REPORT_RULE = reportRule("me");
 
 export const DEFAULT_LOG_LINES = 100;
 export const MAX_LOG_LINES = 500;
@@ -29,12 +31,25 @@ export type ToolDeps = {
   confirm(message: string): Promise<boolean>;
   choose(message: string, options: string[]): Promise<string | null>;
   claudeBin?: string;
+  relayName?: string;
+  nodeBin?: string;
   shell?: string;
   hasChildren?: (pid: number | undefined) => Promise<boolean>;
 };
 
 export type Tools = ReturnType<typeof makeTools>;
 
+
+const STOP_HOOK = fileURLToPath(new URL("./stop-hook.ts", import.meta.url));
+const quote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
+
+export function workerSettings(nodeBin: string, relayName: string): string {
+  const command = [nodeBin, STOP_HOOK, relayName].map(quote).join(" ");
+  return JSON.stringify({
+    permissions: { allow: ["SendMessage"] },
+    hooks: { Stop: [{ hooks: [{ type: "command", command }] }] },
+  });
+}
 
 export const KEEP_SHELL_SCRIPT = 'eval "$1"; exec "$0" -il';
 
@@ -231,7 +246,8 @@ export function makeTools(deps: ToolDeps) {
         deps.claudeBin ?? "claude", "--no-chrome", "--name", name,
         ...(model ? ["--model", model] : []),
         ...(effort ? ["--effort", effort] : []),
-        "--append-system-prompt", REPORT_RULE, "--", instruction,
+        "--settings", workerSettings(deps.nodeBin ?? process.execPath, deps.relayName ?? "me"),
+        "--append-system-prompt", reportRule(deps.relayName ?? "me"), "--", instruction,
       ];
       const { session, blockId } = await openWorkerTab({ label: name, cwd: reg[repo].path, argv });
       saveWorkers(workersPath, {
