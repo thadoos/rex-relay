@@ -137,6 +137,7 @@ const setup = (opts: { busy?: boolean; live?: LiveSession[]; confirm?: boolean; 
     claude: { live: async () => live },
     relayBlock: opts.relayBlock,
     home,
+    attachmentsDir: join(home, "relay-attachments"),
     confirm: async (msg: string) => {
       prompts.push(msg);
       opts.onConfirm?.();
@@ -189,6 +190,17 @@ test("start opens a tab running claude with the instruction verbatim as the last
   assert.equal(w.label, "api");
   assert.equal(w.session, "session:api");
   assert.match(out, /started api in api \(tab api in the api Rex session\)/);
+});
+
+test("start creates the attachments folder and gives the worker access to it", async () => {
+  const { tools, windows, home } = setup();
+  const dir = join(home, "relay-attachments");
+  assert.ok(!existsSync(dir));
+  await tools.start({ repo: "api", instruction: "look" });
+  const [w] = [...windows.values()];
+  const flag = w.argv.indexOf("--add-dir");
+  assert.deepEqual(w.argv.slice(flag, flag + 3), ["--add-dir", dir, "--plugin-dir"]);
+  assert.ok(existsSync(dir));
 });
 
 test("a second start on the same repo is named repo-2 and warns about the shared checkout", async () => {

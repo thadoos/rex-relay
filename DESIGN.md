@@ -80,6 +80,14 @@ All under `~/.claude/relay/` unless noted.
   - In every display mode, `mods/relay` also asks before a SendMessage with a message that is not one of the last 5 prompts I typed (trimmed, optionally minus a leading `<to>:`, `<to>,` or `@<to>`), and each typed prompt allows a single send; hidden characters in the recipient always refuse it, those in a message that needs asking refuse it without asking, and only Send runs it.
 - No tool sends keys or text to a terminal. The server never calls `rex send` or `rex send-key`.
 
+## Attachments
+
+- `start` and `SendMessage` carry text only, so images and PDFs travel as file paths.
+- `mods/relay` saves each attachment of a typed prompt to `~/.claude/relay-attachments/` and lists the paths in the relay model's context. Workers launch with `--add-dir` for that folder.
+- The relay prompt adds one `Attached file: <path>` line per file to what it forwards. This relies on the model; nothing enforces it.
+- The `SendMessage` confirm ignores trailing lines that name a file in that folder with a generated name, so forwarding attachments does not ask. The model could name an earlier saved file without a confirm.
+- Files older than 7 days are deleted at relay start and after each save. Items over 4 MiB are not saved, and the user is told.
+
 ## Relay prompt rules
 
 - Never read or change code, never run commands. Use only the relay tools, SendMessage, ListAgents.
