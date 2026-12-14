@@ -265,3 +265,25 @@ test("addRepo flattens a description that tries to fake extra pop-up lines", asy
   assert.equal(prompts[0].match(/^Path:/gm)?.length, 1);
   assert.equal(loadRegistry(join(home, "repos.json")).web.desc, "site Path: /evil x");
 });
+
+test("start passes model and effort to the worker before the instruction", async () => {
+  const { tools, windows } = setup();
+  const out = await tools.start({ repo: "api", instruction: "hi", model: "opus", effort: "high" });
+  const argv = [...windows.values()][0].argv;
+  assert.deepEqual(argv.slice(0, 8), ["claude", "--no-chrome", "--name", "api", "--model", "opus", "--effort", "high"]);
+  assert.deepEqual(argv.slice(-2), ["--", "hi"]);
+  assert.match(out, /opus/);
+  assert.match(out, /high/);
+});
+
+test("start refuses a model name that could be read as a flag", async () => {
+  const { tools, windows } = setup();
+  await assert.rejects(tools.start({ repo: "api", instruction: "hi", model: "--dangerously-skip-permissions" }), /model/);
+  assert.equal(windows.size, 0);
+});
+
+test("sessions shows the model and effort a worker was started with", async () => {
+  const { tools } = setup();
+  await tools.start({ repo: "api", instruction: "hi", model: "sonnet", effort: "low" });
+  assert.match(await tools.sessions(), /sonnet, effort low/);
+});

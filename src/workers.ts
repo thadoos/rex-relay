@@ -1,6 +1,14 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 
-export type Worker = { repo: string; session: string; windowId: string; instruction: string; startedAt: string };
+export type Worker = {
+  repo: string;
+  session: string;
+  windowId: string;
+  instruction: string;
+  startedAt: string;
+  model?: string;
+  effort?: string;
+};
 export type Workers = Record<string, Worker>;
 
 export function loadWorkers(file: string): Workers {

@@ -1,6 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { makeTools, MAX_LOG_LINES, type ToolDeps } from "./tools.ts";
+import { EFFORTS, makeTools, MAX_LOG_LINES, type Effort, type ToolDeps } from "./tools.ts";
 
 export type ServerDeps = Omit<ToolDeps, "confirm">;
 
@@ -58,9 +58,11 @@ export function createRelayServer(deps: ServerDeps): McpServer {
       inputSchema: {
         repo: z.string().describe("Registered repo name"),
         instruction: z.string().describe("The user's instruction, verbatim"),
+        model: z.string().optional().describe("Model for the worker, only if the user named one (e.g. opus, sonnet, haiku)"),
+        effort: z.enum(EFFORTS).optional().describe("Thinking effort for the worker, only if the user named one"),
       },
     },
-    guarded((a: { repo: string; instruction: string }) => tools.start(a)),
+    guarded((a: { repo: string; instruction: string; model?: string; effort?: Effort }) => tools.start(a)),
   );
   server.registerTool(
     "sessions",

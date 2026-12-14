@@ -10,6 +10,12 @@ export const REPORT_RULE =
 export const DEFAULT_LOG_LINES = 100;
 export const MAX_LOG_LINES = 500;
 const INSTRUCTION_PREVIEW = 120;
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type Effort = (typeof EFFORTS)[number];
+const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._[\]-]*$/;
+
+const settingsLabel = (model?: string, effort?: string) =>
+  [model, effort && `effort ${effort}`].filter(Boolean).join(", ");
 
 export type ToolDeps = {
   rex: Rex;
@@ -115,7 +121,9 @@ export function makeTools(deps: ToolDeps) {
       });
     }),
 
-    start: serial(async ({ repo, instruction }: { repo: string; instruction: string }) => {
+    start: serial(async ({ repo, instruction, model, effort }: { repo: string; instruction: string; model?: string; effort?: Effort }) => {
+      if (model !== undefined && !MODEL_PATTERN.test(model)) throw new Error(`"${model}" is not a valid model name.`);
+      if (effort !== undefined && !EFFORTS.includes(effort)) throw new Error(`effort must be one of ${EFFORTS.join(", ")}.`);
       const reg = loadRegistry(registryPath);
       if (!reg[repo]) {
         const known = Object.keys(reg).sort().join(", ") || "none";
@@ -126,16 +134,22 @@ export function makeTools(deps: ToolDeps) {
       const taken = new Set([...Object.keys(workers), ...live.map((s) => s.name).filter((n): n is string => !!n)]);
       const name = nextWorkerName(repo, taken);
       const siblings = Object.keys(workers).filter((n) => workers[n].repo === repo);
-      const argv = [deps.claudeBin ?? "claude", "--no-chrome", "--name", name, "--append-system-prompt", REPORT_RULE, "--", instruction];
+      const argv = [
+        deps.claudeBin ?? "claude", "--no-chrome", "--name", name,
+        ...(model ? ["--model", model] : []),
+        ...(effort ? ["--effort", effort] : []),
+        "--append-system-prompt", REPORT_RULE, "--", instruction,
+      ];
       const { session, windowId } = await openWorkerTab({ label: name, cwd: reg[repo].path, argv });
       saveWorkers(workersPath, {
         ...workers,
-        [name]: { repo, session, windowId, instruction, startedAt: new Date().toISOString() },
+        [name]: { repo, session, windowId, instruction, startedAt: new Date().toISOString(), model, effort },
       });
       const warning = siblings.length
         ? ` Note: ${siblings.join(", ")} also work in this repo and share the same checkout.`
         : "";
-      return `started ${name} in ${repo} (tab ${name}).${warning}`;
+      const settings = settingsLabel(model, effort);
+      return `started ${name} in ${repo} (tab ${name})${settings ? ` on ${settings}` : ""}.${warning}`;
     }),
 
     sessions: serial(async () => {
@@ -147,7 +161,8 @@ export function makeTools(deps: ToolDeps) {
         .map((n) => {
           const w = workers[n];
           const preview = w.instruction.length > INSTRUCTION_PREVIEW ? `${w.instruction.slice(0, INSTRUCTION_PREVIEW)}...` : w.instruction;
-          return `${n} (${w.repo}): ${describe(n, live.find((s) => s.name === n))}\n  started with: ${preview.replace(/\n/g, " ")}`;
+          const settings = settingsLabel(w.model, w.effort);
+          return `${n} (${w.repo}${settings ? `, ${settings}` : ""}): ${describe(n, live.find((s) => s.name === n))}\n  started with: ${preview.replace(/\n/g, " ")}`;
         })
         .join("\n");
     }),

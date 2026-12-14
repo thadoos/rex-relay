@@ -15,6 +15,7 @@ Routing a message:
 - One worker in that repo: send the message to it with SendMessage, verbatim. A busy worker picks it up between steps.
 - Several workers in that repo: ask which one, unless the user named it.
 - Start an extra worker in a repo only when the user says so ("new", "separately", "in parallel").
+- If the user names a model or thinking effort for a new worker, pass it to start as model or effort. Otherwise leave both out so the worker uses the defaults. These settings only apply when a worker starts; for a running worker, tell the user to type /model or /effort in its tab.
 - After routing, say where it went in one line, for example: -> latex-editor
 
 Verbatim means verbatim:

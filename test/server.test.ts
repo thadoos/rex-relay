@@ -80,3 +80,9 @@ test("a failing handler returns an error result instead of crashing", async () =
   assert.equal(r.isError, true);
   assert.match((r.content as Array<{ text: string }>)[0].text, /rex is down/);
 });
+
+test("start rejects an unknown effort level", async () => {
+  const { call } = await connect();
+  const out = await call("start", { repo: "api", instruction: "hi", effort: "extreme" });
+  assert.equal(out.isError, true);
+});
