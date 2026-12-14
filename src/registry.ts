@@ -10,6 +10,7 @@ export type AddRequest = { path: string; name?: string; desc?: string };
 export const NAME_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
 export const MAX_DESC_LENGTH = 200;
 const LOCK_STALE_MS = 30_000;
+const HIDDEN_CHARS = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
 
 const run = promisify(execFile);
 
@@ -23,7 +24,7 @@ export function loadRegistry(file: string): Registry {
 }
 
 export function cleanDesc(desc: string | undefined): string | undefined {
-  const flat = desc?.replace(/[\s\p{Cc}]+/gu, " ").trim().slice(0, MAX_DESC_LENGTH);
+  const flat = desc?.replace(/[\s\p{Cc}\p{Cf}\u2028\u2029]+/gu, " ").trim().slice(0, MAX_DESC_LENGTH);
   return flat ? flat : undefined;
 }
 
@@ -89,6 +90,9 @@ export function planAdd(
   const name = req.name ?? defaultName(req.path);
   if (!NAME_PATTERN.test(name)) {
     return { error: `"${name}" is not a valid name. Use letters, digits, _ and -, not starting with -.` };
+  }
+  if (HIDDEN_CHARS.test(req.path)) {
+    return { error: `The path ${JSON.stringify(req.path)} contains control or invisible characters. Rename the folder first.` };
   }
   const existing = findByPath(reg, req.path);
   if (existing) return { error: `${req.path} is already registered as ${existing}.` };

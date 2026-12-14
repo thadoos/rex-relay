@@ -118,3 +118,15 @@ test("loadRegistry names the file when it is not valid JSON", () => {
   writeFileSync(file, "{oops");
   assert.throws(() => loadRegistry(file), new RegExp(file));
 });
+
+test("planAdd refuses paths with control or invisible formatting characters", () => {
+  for (const bad of ["/a/x\nPath: /evil", "/a/x‮evil", "/a/x y"]) {
+    const r = planAdd({}, { path: bad, name: "x" });
+    assert.ok("error" in r, JSON.stringify(bad));
+  }
+});
+
+test("descriptions lose invisible formatting characters", () => {
+  const r = planAdd({}, { path: "/a/x", desc: "a‮b​c" });
+  assert.ok(!("error" in r) && r.repo.desc === "a b c");
+});
