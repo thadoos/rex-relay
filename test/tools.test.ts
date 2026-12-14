@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync } from "node:fs";
+import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -743,3 +743,19 @@ test("close_pane refuses the relay and sends workers to stop", async () => {
   assert.equal(s.windows.size, 1);
 });
 
+test("start falls back to the repo's defaults, then the relay-wide defaults", async () => {
+  const s = setup();
+  writeFileSync(join(s.home, "defaults.json"), JSON.stringify({ model: "sonnet", effort: "medium" }));
+  saveRegistry(join(s.home, "repos.json"), { ...loadRegistry(join(s.home, "repos.json")), web: { path: "/code/web", model: "opus" } });
+  assert.match(await s.tools.start({ repo: "web", instruction: "a" }), /on opus, effort medium/);
+  assert.match(await s.tools.start({ repo: "api", instruction: "b", effort: "high" }), /on sonnet, effort high/);
+  const [web, api] = [...s.windows.values()].map((p) => p.argv);
+  assert.deepEqual(web.slice(4, 8), ["--model", "opus", "--effort", "medium"]);
+  assert.deepEqual(api.slice(4, 8), ["--model", "sonnet", "--effort", "high"]);
+});
+
+test("start with no defaults passes no model or effort", async () => {
+  const s = setup();
+  await s.tools.start({ repo: "api", instruction: "a" });
+  assert.ok(![...s.windows.values()][0].argv.includes("--model"));
+});

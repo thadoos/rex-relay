@@ -1,9 +1,10 @@
+import type { Effort } from "./worker-settings.ts";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-export type Repo = { path: string; desc?: string; commands?: Record<string, string> };
+export type Repo = { path: string; desc?: string; commands?: Record<string, string>; model?: string; effort?: Effort };
 export type Registry = Record<string, Repo>;
 export type AddRequest = { path: string; name?: string; desc?: string };
 

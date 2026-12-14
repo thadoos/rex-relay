@@ -88,3 +88,48 @@ test("cmd add --repo targets another registered repo", () => {
   assert.equal(r.code, 0, r.out);
   assert.deepEqual(loadRegistry(join(home, "repos.json")).api.commands, { test: "npm test" });
 });
+
+const readDefaults = (home: string) => JSON.parse(execFileSync("cat", [join(home, "defaults.json")], { encoding: "utf8" }));
+
+test("defaults sets and shows the relay-wide worker model and effort", () => {
+  const { home, repo } = setup();
+  const r = cli(home, repo, "defaults", "--model", "sonnet", "--effort", "medium");
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(readDefaults(home), { model: "sonnet", effort: "medium" });
+  assert.match(cli(home, repo, "defaults").out, /all repos: sonnet, effort medium/);
+});
+
+test("defaults changes one setting without dropping the other", () => {
+  const { home, repo } = setup();
+  cli(home, repo, "defaults", "--model", "sonnet", "--effort", "medium");
+  cli(home, repo, "defaults", "--effort", "high");
+  assert.deepEqual(readDefaults(home), { model: "sonnet", effort: "high" });
+});
+
+test("defaults --repo sets a per-repo override that defaults lists", () => {
+  const { home, repo } = setup();
+  cli(home, repo, "add", "--name", "api");
+  assert.equal(cli(home, tmpdir(), "defaults", "--repo", "api", "--model", "opus").code, 0);
+  const reg = loadRegistry(join(home, "repos.json"));
+  assert.equal(reg.api.model, "opus");
+  assert.match(cli(home, repo, "defaults").out, /api: opus/);
+});
+
+test("defaults --clear removes the relay-wide or one repo's defaults", () => {
+  const { home, repo } = setup();
+  cli(home, repo, "add", "--name", "api");
+  cli(home, repo, "defaults", "--model", "sonnet");
+  cli(home, repo, "defaults", "--repo", "api", "--effort", "low");
+  assert.equal(cli(home, repo, "defaults", "--repo", "api", "--clear").code, 0);
+  assert.equal(loadRegistry(join(home, "repos.json")).api.effort, undefined);
+  assert.equal(cli(home, repo, "defaults", "--clear").code, 0);
+  assert.deepEqual(readDefaults(home), {});
+  assert.match(cli(home, repo, "defaults").out, /Claude Code default/);
+});
+
+test("defaults refuses an unknown effort or a model that looks like a flag", () => {
+  const { home, repo } = setup();
+  assert.equal(cli(home, repo, "defaults", "--effort", "huge").code, 1);
+  assert.equal(cli(home, repo, "defaults", "--model=--dangerously-skip-permissions").code, 1);
+  assert.equal(cli(home, repo, "defaults", "--repo", "nope", "--model", "opus").code, 1);
+});

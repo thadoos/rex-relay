@@ -2,7 +2,8 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import type { Claude, LiveSession } from "./claude.ts";
 import { hasChildren as realHasChildren, isMissingSession, type Rex, type Side } from "./rex.ts";
-import { panesFile, reposFile, workersFile } from "./paths.ts";
+import { defaultsFile, panesFile, reposFile, workersFile } from "./paths.ts";
+import { loadDefaults, settingsError, settingsLabel, type Effort } from "./worker-settings.ts";
 import { HIDDEN_CHARS, loadRegistry, NAME_PATTERN, planAdd, planCommand, resolveRepoPath, setCommand, updateRegistry } from "./registry.ts";
 import { loadWorkers, saveWorkers, type Workers } from "./workers.ts";
 import { loadPanes, savePanes, type OpenedPanes } from "./panes.ts";
@@ -15,12 +16,7 @@ export const REPORT_RULE = reportRule("me");
 export const DEFAULT_LOG_LINES = 100;
 export const MAX_LOG_LINES = 500;
 const INSTRUCTION_PREVIEW = 120;
-export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
-export type Effort = (typeof EFFORTS)[number];
-const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._[\]-]*$/;
-
-const settingsLabel = (model?: string, effort?: string) =>
-  [model, effort && `effort ${effort}`].filter(Boolean).join(", ");
+export { EFFORTS, type Effort } from "./worker-settings.ts";
 
 export type ToolDeps = {
   rex: Rex;
@@ -229,14 +225,18 @@ export function makeTools(deps: ToolDeps) {
       });
     }),
 
-    start: serial(async ({ repo, instruction, model, effort }: { repo: string; instruction: string; model?: string; effort?: Effort }) => {
-      if (model !== undefined && !MODEL_PATTERN.test(model)) throw new Error(`"${model}" is not a valid model name.`);
-      if (effort !== undefined && !EFFORTS.includes(effort)) throw new Error(`effort must be one of ${EFFORTS.join(", ")}.`);
+    start: serial(async (req: { repo: string; instruction: string; model?: string; effort?: Effort }) => {
+      const { repo, instruction } = req;
       const reg = loadRegistry(registryPath);
       if (!reg[repo]) {
         const known = Object.keys(reg).sort().join(", ") || "none";
         return `${repo} is not registered. Registered repos: ${known}.`;
       }
+      const defaults = loadDefaults(defaultsFile(deps.home));
+      const model = req.model ?? reg[repo].model ?? defaults.model;
+      const effort = req.effort ?? reg[repo].effort ?? defaults.effort;
+      const invalid = settingsError(model, effort);
+      if (invalid) throw new Error(invalid);
       const { workers, opened } = await track();
       const live = await deps.claude.live();
       const taken = new Set([...Object.keys(workers), ...Object.keys(opened), ...live.map((s) => s.name).filter((n): n is string => !!n)]);

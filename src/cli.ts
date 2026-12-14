@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util";
-import { relayHome, reposFile } from "./paths.ts";
+import { defaultsFile, relayHome, reposFile } from "./paths.ts";
+import { loadDefaults, saveDefaults, settingsError, settingsLabel, type Effort } from "./worker-settings.ts";
 import {
   findByPath,
   loadRegistry,
@@ -21,7 +22,8 @@ const USAGE = `usage:
   relay-repos ls
   relay-repos cmd add <name> <command> [--repo <repo>]
   relay-repos cmd rm <name> [--repo <repo>]
-  relay-repos cmd ls [--repo <repo>]`;
+  relay-repos cmd ls [--repo <repo>]
+  relay-repos defaults [--repo <repo>] [--model <model>] [--effort <level>] [--clear]`;
 
 class CliError extends Error {}
 
@@ -118,6 +120,51 @@ async function cmd(args: string[]): Promise<string> {
   throw new CliError(USAGE);
 }
 
+function showDefaults(): string {
+  const all = loadDefaults(defaultsFile(relayHome()));
+  const reg = loadRegistry(file);
+  const lines = [`all repos: ${settingsLabel(all.model, all.effort) || "Claude Code default"}`];
+  for (const name of Object.keys(reg).sort()) {
+    const label = settingsLabel(reg[name].model, reg[name].effort);
+    if (label) lines.push(`${name}: ${label}`);
+  }
+  return lines.join("\n");
+}
+
+async function defaults(args: string[]): Promise<string> {
+  const { values, positionals } = parseArgs({
+    args,
+    options: { repo: { type: "string" }, model: { type: "string" }, effort: { type: "string" }, clear: { type: "boolean" } },
+  });
+  if (positionals.length > 0) throw new CliError(USAGE);
+  const { repo, model, effort, clear } = values;
+  if (clear && (model !== undefined || effort !== undefined)) throw new CliError("Use --clear on its own.");
+  if (!clear && model === undefined && effort === undefined) {
+    if (repo !== undefined) throw new CliError(USAGE);
+    return showDefaults();
+  }
+  const invalid = settingsError(model, effort);
+  if (invalid) throw new CliError(invalid);
+  const change = <T extends { model?: string; effort?: Effort }>(current: T): T => {
+    if (clear) {
+      const { model: _m, effort: _e, ...rest } = current;
+      return rest as T;
+    }
+    return { ...current, ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort: effort as Effort } : {}) };
+  };
+  if (repo === undefined) {
+    const path = defaultsFile(relayHome());
+    const next = change(loadDefaults(path));
+    saveDefaults(path, next);
+    return `all repos: ${settingsLabel(next.model, next.effort) || "Claude Code default"}`;
+  }
+  return updateRegistry(file, (reg) => {
+    requireRegistered(reg, repo);
+    const next = change(reg[repo]);
+    return { reg: { ...reg, [repo]: next }, result: `${repo}: ${settingsLabel(next.model, next.effort) || "uses the relay-wide default"}` };
+  });
+}
+
 async function main(argv: string[]): Promise<string> {
   const [command, ...rest] = argv;
   switch (command) {
@@ -131,6 +178,8 @@ async function main(argv: string[]): Promise<string> {
       return ls();
     case "cmd":
       return cmd(rest);
+    case "defaults":
+      return defaults(rest);
     default:
       throw new CliError(USAGE);
   }
