@@ -7,3 +7,4 @@ mcp.json
 panes.json
 defaults.json
 mods/*/tsconfig.json
+/docs/
