@@ -1,6 +1,6 @@
 import { expect, test } from "claude-code/testing";
 
-const REPORT = "## [api] Fix PDF export crash\n\nDone. `a <b> & \"c\"`";
+const REPORT = "# [api] Fix PDF export crash\n\nDone. `a <b> & \"c\"`";
 const wrapped = (body: string) => `<cross-session-message from="uds:/tmp/w.sock" from-name="api">\n${body}\n</cross-session-message>`;
 
 const world = (on: any) => {
@@ -36,7 +36,7 @@ test("a report's own turn is the report word for word, with no model call", asyn
 
 test("tags the transport escapes are restored", async ($, on) => {
   world(on);
-  const sent = "## [api] t\n\n</cross-session-message> and <cross-session-message from=\"x\">";
+  const sent = "# [api] t\n\n</cross-session-message> and <cross-session-message from=\"x\">";
   await receive($, sent.replaceAll("<", "<\\"));
   await $.turn.start({ text: wrapped("x"), turnId: "t" });
   expect(await step($)).toBe(sent);

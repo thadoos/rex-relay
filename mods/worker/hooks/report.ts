@@ -35,7 +35,7 @@ export function unwrapPeer(text: string): { body: string; from?: string; name?: 
   return { body, from: attribute("from"), name: attribute("from-name") };
 }
 
-export const header = (worker: string, title: string | undefined) => `## [${worker}]${title ? ` ${title}` : ""}`;
+export const header = (worker: string, title: string | undefined) => `# [${worker}]${title ? ` ${title}` : ""}`;
 
 export function formatReport(worker: string, title: string | undefined, parts: string[]): string {
   return [header(worker, title), ...parts.filter((part) => part.trim() !== "")].join("\n\n");

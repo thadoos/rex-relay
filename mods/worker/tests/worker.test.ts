@@ -51,7 +51,7 @@ test("every text block of the turn is sent once, verbatim, under a header", asyn
   await complete($, "all **done**\n\n```\nx <y> \"z\"\n```");
   expect(sent.length).toBe(1);
   expect(sent[0]?.to).toBe("me");
-  expect(sent[0]?.text).toBe('## [api] Fix PDF export crash\n\nlooking first\n\nall **done**\n\n```\nx <y> "z"\n```');
+  expect(sent[0]?.text).toBe('# [api] Fix PDF export crash\n\nlooking first\n\nall **done**\n\n```\nx <y> "z"\n```');
 });
 
 test("the title is kept on follow-ups, changes on a new task and survives a failed title call", async ($, on) => {
@@ -65,9 +65,9 @@ test("the title is kept on follow-ups, changes on a new task and survives a fail
   await ask($, "another");
   await complete($, "d");
   const titles = sent.map((s) => s.text.split("\n")[0]);
-  expect(titles[0]).toBe("## [api] Fix PDF export crash");
-  expect(titles[1]).toBe("## [api] Fix PDF export crash");
-  expect(titles[2]).toBe("## [api] Add dark mode to the settings screen right now");
+  expect(titles[0]).toBe("# [api] Fix PDF export crash");
+  expect(titles[1]).toBe("# [api] Fix PDF export crash");
+  expect(titles[2]).toBe("# [api] Add dark mode to the settings screen right now");
   expect(titles[3]).toBe(titles[2]);
   expect(asked[1]).toContain("yes commit");
 });
@@ -76,7 +76,7 @@ test("the first instruction names the task even when no prompt event carried it"
   const { sent } = world(on);
   await $.turn.start({ text: "look at the flaky test in the payments module and fix it please", turnId: "t" });
   await complete($, "ok");
-  expect(sent[0]?.text).toBe("## [api] look at the flaky test in the payments module\n\nok");
+  expect(sent[0]?.text).toBe("# [api] look at the flaky test in the payments module\n\nok");
 });
 
 test("interrupted, failed and empty turns send a notice", async ($, on) => {

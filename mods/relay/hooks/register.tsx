@@ -2,7 +2,7 @@ import type { Register } from "claude-code";
 
 const TYPED = new Set(["composer", "bridge", "sdk"]);
 const WRAPPER = /^<cross-session-message\b[^>]*>\n([\s\S]*)\n<\/cross-session-message>$/;
-const HEADER = /^## (\[[^\]\n]+\][^\n]*)(?:\n|$)/;
+const HEADER = /^# (\[[^\]\n]+\][^\n]*)(?:\n|$)/;
 const ESCAPED_TAG = /<\\(?=\/?\s*(?:cross-session-message|teammate-message)\b)/gi;
 const UNDRAWABLE = /[^\P{Cc}\t\n]/gu;
 
