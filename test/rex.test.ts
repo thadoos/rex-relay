@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hasChildren, realRex, relaySession, type Exec } from "../src/rex.ts";
+import { hasChildren, realRex, type Exec } from "../src/rex.ts";
 import { realClaude } from "../src/claude.ts";
 import { ExecError } from "../src/exec.ts";
 import { resolveOnPath } from "../src/which.ts";
@@ -127,7 +127,7 @@ test("moveBlock, swapBlocks and zoomBlock map to rex move, swap and zoom", async
 
 test("moveToNewTab moves the pane next to a temporary pane in a new tab, then closes the temporary pane", async () => {
   const { calls, exec } = recorder({ "window new": JSON.stringify({ window_id: "window:9", block_ids: ["block:tmp"] }) });
-  await realRex("/rex", exec).moveToNewTab("session:s", "block:1", "api", "/code/api");
+  assert.equal(await realRex("/rex", exec).moveToNewTab("session:s", "block:1", "api", "/code/api"), "window:9");
   assert.deepEqual(args(calls), [
     ["window", "new", "api", "-s", "session:s", "-c", "/code/api", "--focus=false", "--json"],
     ["move", "-s", "session:s", "block:1", "right", "block:tmp"],
@@ -157,28 +157,37 @@ test("openTerminal as a new tab passes the command after -- through the login sh
   ]);
 });
 
-test("relaySession uses the session holding REX_BLOCK", async () => {
-  const { calls, exec } = recorder({ "window ls": JSON.stringify({ session_id: "session:mine", windows: [] }) });
-  const id = await relaySession({ REX_BLOCK: "block:b" }, realRex("/rex", exec), "/home");
-  assert.equal(id, "session:mine");
-  assert.deepEqual(calls[0].slice(1), ["window", "ls", "-s", "block:b", "--json"]);
+test("sessions lists every session with its label", async () => {
+  const { calls, exec } = recorder({
+    ls: JSON.stringify({ sessions: [{ session_id: "session:a", label: "api" }, { session_id: "session:b", label: "web" }] }),
+  });
+  assert.deepEqual(await realRex("/rex", exec).sessions(), [{ id: "session:a", label: "api" }, { id: "session:b", label: "web" }]);
+  assert.deepEqual(args(calls), [["ls", "--json"]]);
 });
 
-test("relaySession without REX_BLOCK reuses a session labeled relay", async () => {
-  const { calls, exec } = recorder({
-    ls: JSON.stringify({ sessions: [{ session_id: "session:other", label: "x" }, { session_id: "session:r", label: "relay" }] }),
-  });
-  assert.equal(await relaySession({}, realRex("/rex", exec), "/home"), "session:r");
-  assert.equal(calls.length, 1);
+const created = JSON.stringify({ session_id: "session:new", initial_windows: [{ window_id: "window:1", block_ids: ["block:1"] }] });
+
+test("newSession makes the command's pane the session's first tab and labels it", async () => {
+  const { calls, exec } = recorder({ new: created });
+  const argv = ["claude", "--", "hi"];
+  const r = await realRex("/rex", exec).newSession({ label: "api", cwd: "/code/api", tab: "api-2", argv, noShell: true });
+  assert.deepEqual(r, { session: "session:new", windowId: "window:1", blockId: "block:1" });
+  assert.deepEqual(args(calls), [
+    ["new", "api", "-c", "/code/api", "--window", "api-2", "--shell=none", "--json", "--", ...argv],
+    ["block", "rename", "-s", "session:new", "block:1", "api-2"],
+  ]);
 });
 
-test("relaySession without REX_BLOCK creates the relay session when missing", async () => {
-  const { calls, exec } = recorder({
-    ls: JSON.stringify({ sessions: [] }),
-    new: JSON.stringify({ session_id: "session:new" }),
-  });
-  assert.equal(await relaySession({}, realRex("/rex", exec), "/home"), "session:new");
-  assert.deepEqual(calls[1].slice(1), ["new", "relay", "-c", "/home", "--json"]);
+test("newSession without a tab name or command keeps the plain shell tab", async () => {
+  const { calls, exec } = recorder({ new: created });
+  await realRex("/rex", exec).newSession({ label: "api", cwd: "/code/api" });
+  assert.deepEqual(args(calls), [["new", "api", "-c", "/code/api", "--json"]]);
+});
+
+test("moveWindow transfers a tab to another session", async () => {
+  const { calls, exec } = recorder({});
+  await realRex("/rex", exec).moveWindow("window:1", "session:a", "session:b");
+  assert.deepEqual(args(calls), [["window", "move", "window:1", "-s", "session:a", "--to", "session:b"]]);
 });
 
 test("claude.live parses agents --json", async () => {

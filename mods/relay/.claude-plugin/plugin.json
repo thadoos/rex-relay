@@ -1,0 +1,14 @@
+{
+  "name": "relay-view",
+  "version": "0.1.0",
+  "description": "Shows worker reports in full in the relay session",
+  "userConfig": {
+    "display": {
+      "type": "string",
+      "title": "Worker reports",
+      "description": "reply: each report becomes the relay's own reply, word for word, without a model call. row: the report is drawn in full where it arrives and the relay model takes a short turn. retype: the relay model repeats the report, a fallback that can lose detail.",
+      "options": ["reply", "row", "retype"],
+      "default": "reply"
+    }
+  }
+}

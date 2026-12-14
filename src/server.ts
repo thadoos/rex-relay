@@ -64,7 +64,7 @@ export function createRelayServer(deps: ServerDeps): McpServer {
   server.registerTool(
     "start",
     {
-      description: "Start a worker Claude session in a registered repo, in its own Rex tab, with the user's instruction verbatim.",
+      description: "Start a worker Claude session in a registered repo, in its own tab of that repo's Rex session, with the user's instruction verbatim.",
       inputSchema: {
         repo: z.string().describe("Registered repo name"),
         instruction: z.string().describe("The user's instruction, verbatim"),
@@ -102,14 +102,14 @@ export function createRelayServer(deps: ServerDeps): McpServer {
   server.registerTool(
     "place",
     {
-      description: "Move a pane next to another pane, in the same tab. Layout only.",
+      description: "Move a pane next to another pane, in the same tab. Works across Rex sessions: the moved pane joins next_to's session. Layout only.",
       inputSchema: { pane: paneName, next_to: paneName, side, ratio },
     },
     guarded((a: { pane: string; next_to: string; side?: Side; ratio?: number }) => tools.place(a)),
   );
   server.registerTool(
     "own_tab",
-    { description: "Move a pane back into a tab of its own. Layout only.", inputSchema: { pane: paneName } },
+    { description: "Move a pane back into a tab of its own, in its repo's Rex session if it has a repo. Layout only.", inputSchema: { pane: paneName } },
     guarded((a: { pane: string }) => tools.ownTab(a)),
   );
   server.registerTool(
@@ -123,21 +123,21 @@ export function createRelayServer(deps: ServerDeps): McpServer {
   server.registerTool(
     "swap",
     {
-      description: "Swap the positions of two panes. Layout only.",
+      description: "Swap the positions of two panes, also across Rex sessions. Layout only.",
       inputSchema: { pane: paneName, other: paneName },
     },
     guarded((a: { pane: string; other: string }) => tools.swap(a)),
   );
   server.registerTool(
     "show_all",
-    { description: "Put every worker into one tab in a two-column grid and show it. Layout only." },
+    { description: "Put every worker into one tab in a two-column grid, in the oldest worker's Rex session, and show it. Layout only." },
     guarded(() => tools.showAll()),
   );
   server.registerTool(
     "open_pane",
     {
       description:
-        "Open a terminal in a registered repo, as a new tab or beside a pane (next_to), optionally running a command. A command saved for that repo runs directly; any other command text asks the user first (run once, or run and save). The relay never types into the terminal.",
+        "Open a terminal in a registered repo, as a new tab in that repo's Rex session or beside a pane (next_to), optionally running a command. A command saved for that repo runs directly; any other command text asks the user first (run once, or run and save). The relay never types into the terminal.",
       inputSchema: {
         repo: z.string().optional().describe("Registered repo to open it in; defaults to next_to's repo"),
         next_to: paneName.optional().describe('Worker name or "me" to split beside; omit for a new tab'),
@@ -152,7 +152,7 @@ export function createRelayServer(deps: ServerDeps): McpServer {
   server.registerTool(
     "panes",
     {
-      description: "List every pane in the relay's Rex tabs: the relay (me), workers, panes the relay opened and the user's own panes, with what each is running and where.",
+      description: "List panes by Rex session and tab: the relay (me), workers, panes the relay opened, and the user's own panes in the relay's session or a registered repo's session, with what each is running and where.",
       inputSchema: {},
     },
     guarded(() => tools.panes()),

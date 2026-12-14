@@ -2,7 +2,6 @@ import { loadStore, saveStore } from "./store.ts";
 
 export type Worker = {
   repo: string;
-  session: string;
   blockId: string;
   instruction: string;
   startedAt: string;

@@ -1,7 +1,6 @@
 import { loadStore, saveStore } from "./store.ts";
 
 export type OpenedPane = {
-  session: string;
   blockId: string;
   cwd: string;
   repo?: string;

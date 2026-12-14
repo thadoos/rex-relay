@@ -20,16 +20,17 @@ const rex: Rex = {
   moveBlock: async () => {},
   swapBlocks: async () => {},
   zoomBlock: async () => {},
-  moveToNewTab: async () => {},
+  moveToNewTab: async () => "window:3",
+  moveWindow: async () => {},
   openTerminal: async () => ({ blockId: "block:2", windowId: "window:2" }),
-  sessionOf: async () => "session:s",
-  ensureSession: async () => "session:s",
+  sessions: async () => [{ id: "session:s", label: "api" }],
+  newSession: async () => ({ session: "session:s", windowId: "window:1", blockId: "block:1" }),
 };
 
 const connect = async (answer?: ElicitResult) => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "relay-srv-")));
   saveRegistry(join(home, "repos.json"), { api: { path: "/code/api" } });
-  const server = createRelayServer({ rex, claude: { live: async () => [] }, session: async () => "session:s", home });
+  const server = createRelayServer({ rex, claude: { live: async () => [] }, home });
   const client = new Client({ name: "test", version: "0" }, answer ? { capabilities: { elicitation: {} } } : {});
   if (answer) client.setRequestHandler(ElicitRequestSchema, async () => answer);
   const [a, b] = InMemoryTransport.createLinkedPair();
@@ -64,7 +65,7 @@ test("add_repo saves nothing when the pop-up is declined", async () => {
 test("add_repo saves when the pop-up is accepted, and the pop-up asks for no fields", async () => {
   let schema: unknown;
   const home = realpathSync(mkdtempSync(join(tmpdir(), "relay-srv-")));
-  const server = createRelayServer({ rex, claude: { live: async () => [] }, session: async () => "session:s", home });
+  const server = createRelayServer({ rex, claude: { live: async () => [] }, home });
   const client = new Client({ name: "test", version: "0" }, { capabilities: { elicitation: {} } });
   client.setRequestHandler(ElicitRequestSchema, async (req) => {
     schema = "requestedSchema" in req.params ? req.params.requestedSchema : undefined;
@@ -94,7 +95,7 @@ test("a failing handler returns an error result instead of crashing", async () =
   const broken = { ...rex, openTab: async () => { throw new Error("rex is down"); } };
   const home = realpathSync(mkdtempSync(join(tmpdir(), "relay-srv-")));
   saveRegistry(join(home, "repos.json"), { api: { path: "/code/api" } });
-  const server = createRelayServer({ rex: broken, claude: { live: async () => [] }, session: async () => "session:s", home });
+  const server = createRelayServer({ rex: broken, claude: { live: async () => [] }, home });
   const client = new Client({ name: "t", version: "0" });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(a), client.connect(b)]);
@@ -122,7 +123,7 @@ test("open_pane asks with a choice pop-up for a new command and runs it once", a
   const opened: string[][] = [];
   const server = createRelayServer({
     rex: { ...rex, openTerminal: async (o) => { opened.push(o.argv ?? []); return { blockId: "block:2" }; } },
-    claude: { live: async () => [] }, session: async () => "session:s", home,
+    claude: { live: async () => [] }, home,
   });
   const client = new Client({ name: "test", version: "0" }, { capabilities: { elicitation: {} } });
   client.setRequestHandler(ElicitRequestSchema, async (req) => {
@@ -143,7 +144,7 @@ test("open_pane runs nothing when the choice pop-up is declined", async () => {
   let opened = 0;
   const server = createRelayServer({
     rex: { ...rex, openTerminal: async () => { opened++; return { blockId: "block:2" }; } },
-    claude: { live: async () => [] }, session: async () => "session:s", home,
+    claude: { live: async () => [] }, home,
   });
   const client = new Client({ name: "test", version: "0" }, { capabilities: { elicitation: {} } });
   client.setRequestHandler(ElicitRequestSchema, async () => ({ action: "decline" }));

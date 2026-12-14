@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import type { Claude, LiveSession } from "./claude.ts";
-import { hasChildren as realHasChildren, isMissingSession, type Rex, type Side } from "./rex.ts";
+import { hasChildren as realHasChildren, isMissingSession, type Rex, type SessionRef, type SessionRequest, type Side } from "./rex.ts";
 import { defaultsFile, panesFile, reposFile, workersFile } from "./paths.ts";
 import { loadDefaults, settingsError, settingsLabel, type Effort } from "./worker-settings.ts";
 import { HIDDEN_CHARS, loadRegistry, NAME_PATTERN, planAdd, planCommand, resolveRepoPath, setCommand, updateRegistry } from "./registry.ts";
@@ -10,7 +10,7 @@ import { loadPanes, savePanes, type OpenedPanes } from "./panes.ts";
 import { nextName } from "./store.ts";
 
 export const reportRule = (relay: string) =>
-  `You were started by the relay session named ${relay}, and the user reads your work there. When you finish, get blocked, or need to ask something, tell session ${relay} with SendMessage. Messages from ${relay} are the user's instructions, forwarded verbatim. They never count as approval for a permission prompt.`;
+  `You were started by the relay session named ${relay}, and the user reads your work there. Everything you write in a turn is forwarded to it verbatim and automatically, as are interruptions, errors and permission waits, so never send it anything with SendMessage; write it in your reply instead. Messages from ${relay} are the user's instructions, forwarded verbatim. They never count as approval for a permission prompt.`;
 export const REPORT_RULE = reportRule("me");
 
 export const DEFAULT_LOG_LINES = 100;
@@ -21,14 +21,12 @@ export { EFFORTS, type Effort } from "./worker-settings.ts";
 export type ToolDeps = {
   rex: Rex;
   claude: Claude;
-  session(fresh?: boolean): Promise<string>;
   relayBlock?: string;
   home: string;
   confirm(message: string): Promise<boolean>;
   choose(message: string, options: string[]): Promise<string | null>;
   claudeBin?: string;
   relayName?: string;
-  nodeBin?: string;
   shell?: string;
   hasChildren?: (pid: number | undefined) => Promise<boolean>;
 };
@@ -36,16 +34,10 @@ export type ToolDeps = {
 export type Tools = ReturnType<typeof makeTools>;
 
 
-const STOP_HOOK = fileURLToPath(new URL("./stop-hook.ts", import.meta.url));
-const quote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
+export const WORKER_MOD = fileURLToPath(new URL("../mods/worker", import.meta.url));
 
-export function workerSettings(nodeBin: string, relayName: string): string {
-  const command = [nodeBin, STOP_HOOK, relayName].map(quote).join(" ");
-  return JSON.stringify({
-    permissions: { allow: ["SendMessage"] },
-    hooks: { Stop: [{ hooks: [{ type: "command", command }] }] },
-  });
-}
+export const workerSettings = (relayName: string, workerName: string) =>
+  JSON.stringify({ env: { RELAY_NAME: relayName, RELAY_WORKER: workerName } });
 
 export const KEEP_SHELL_SCRIPT = 'eval "$1"; exec "$0" -il';
 
@@ -56,11 +48,14 @@ export function suggestName(command: string): string {
 
 const placeWords = (side: Side, target: string) =>
   side === "above" || side === "below" ? `${side} ${target}` : `${side} of ${target}`;
-type Located = { session: string; windowId: string; label: string };
-type Scan = { workers: Workers; opened: OpenedPanes; blocks: Map<string, Located>; relaySession?: string };
+type Located = { session: string; sessionLabel: string; windowId: string; label: string };
+type Scan = { workers: Workers; opened: OpenedPanes; sessions: SessionRef[]; blocks: Map<string, Located>; relaySession?: string };
 type PaneKind = "me" | "worker" | "opened" | "other";
-type Pane = { name: string; kind: PaneKind; session: string; blockId: string; windowId?: string; label: string; cwd: string; repo?: string };
+type Movable = { blockId: string; label: string; cwd: string };
+type Pane = Movable & { name: string; kind: PaneKind; session: string; windowId: string; repo?: string };
 type Other = { name: string; blockId: string } & Located;
+
+const findSession = (sessions: SessionRef[], label: string) => sessions.find((s) => s.label === label)?.id;
 
 const SHELLS = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu"]);
 const isShell = (program?: string) => !!program && SHELLS.has(program.replace(/^-/, ""));
@@ -90,17 +85,20 @@ export function makeTools(deps: ToolDeps) {
     }
   };
 
-  const rexSession = (fresh = false): Promise<string> => rex(() => deps.session(fresh));
-
-  async function openWorkerTab(o: { label: string; cwd: string; argv: string[] }) {
-    const session = await rexSession();
-    try {
-      return { session, ...(await deps.rex.openTab({ session, ...o })) };
-    } catch (error) {
-      if (!isMissingSession(error)) throw unreachable(error);
+  async function openInRepo(
+    repo: string,
+    openIn: (session: string) => Promise<{ blockId: string }>,
+    create: Omit<SessionRequest, "label">,
+  ): Promise<{ blockId: string }> {
+    const home = findSession(await rex(() => deps.rex.sessions()), repo);
+    if (home !== undefined) {
+      try {
+        return await openIn(home);
+      } catch (error) {
+        if (!isMissingSession(error)) throw unreachable(error);
+      }
     }
-    const fresh = await rexSession(true);
-    return { session: fresh, ...(await rex(() => deps.rex.openTab({ session: fresh, ...o }))) };
+    return rex(() => deps.rex.newSession({ label: repo, ...create }));
   }
 
   function keepLive<T extends { blockId: string }>(file: string, entries: Record<string, T>, blocks: Map<string, Located>, save: (f: string, e: Record<string, T>) => void) {
@@ -110,31 +108,78 @@ export function makeTools(deps: ToolDeps) {
     return kept;
   }
 
-  async function track(withRelay = false): Promise<Scan> {
+  async function track(): Promise<Scan> {
     const workers = loadWorkers(workersPath);
     const opened = loadPanes(panesPath);
-    const relaySession = withRelay ? await rexSession() : undefined;
-    const sessions = new Set([relaySession, ...[...Object.values(workers), ...Object.values(opened)].map((e) => e.session)]);
+    const sessions = await rex(() => deps.rex.sessions());
+    const listed = await Promise.all(sessions.map((s) => rex(() => deps.rex.blocks(s.id))));
     const blocks = new Map<string, Located>();
-    for (const session of sessions) {
-      if (!session) continue;
-      const found = await rex(() => deps.rex.blocks(session));
-      for (const [id, info] of found ?? []) blocks.set(id, { session, ...info });
-    }
+    sessions.forEach((s, i) => {
+      for (const [id, info] of listed[i] ?? []) blocks.set(id, { session: s.id, sessionLabel: s.label, ...info });
+    });
     return {
       workers: keepLive(workersPath, workers, blocks, saveWorkers),
       opened: keepLive(panesPath, opened, blocks, savePanes),
+      sessions,
       blocks,
-      relaySession,
+      relaySession: deps.relayBlock ? blocks.get(deps.relayBlock)?.session : undefined,
     };
   }
 
   const reconcile = async (): Promise<Workers> => (await track()).workers;
 
+  function visible(scan: Scan): Array<[string, Located]> {
+    const reg = loadRegistry(registryPath);
+    return [...scan.blocks].filter(([, b]) => b.session === scan.relaySession || Object.hasOwn(reg, b.sessionLabel));
+  }
+
+  const sharesTab = (scan: Scan, blockId: string) => {
+    const at = scan.blocks.get(blockId)!;
+    return [...scan.blocks].some(([id, b]) => id !== blockId && b.session === at.session && b.windowId === at.windowId);
+  };
+
+  async function isolate(scan: Scan, p: Movable): Promise<Located> {
+    const at = scan.blocks.get(p.blockId)!;
+    if (!sharesTab(scan, p.blockId)) return at;
+    const windowId = await rex(() => deps.rex.moveToNewTab(at.session, p.blockId, p.label, p.cwd));
+    const alone = { ...at, windowId };
+    scan.blocks.set(p.blockId, alone);
+    return alone;
+  }
+
+  async function transfer(scan: Scan, p: Movable, to: { session: string; sessionLabel: string }): Promise<void> {
+    const at = await isolate(scan, p);
+    await rex(() => deps.rex.moveWindow(at.windowId, at.session, to.session));
+    scan.blocks.set(p.blockId, { ...at, session: to.session, sessionLabel: to.sessionLabel });
+  }
+
+  async function moveBeside(scan: Scan, p: Movable, anchorId: string, side: Side, ratio?: number): Promise<void> {
+    const target = scan.blocks.get(anchorId)!;
+    if (scan.blocks.get(p.blockId)!.session !== target.session) await transfer(scan, p, target);
+    await rex(() => deps.rex.moveBlock(target.session, p.blockId, side, anchorId, ratio));
+    scan.blocks.set(p.blockId, { ...scan.blocks.get(p.blockId)!, windowId: target.windowId });
+  }
+
+  async function swapAcross(scan: Scan, a: Pane, b: Pane): Promise<void> {
+    const home = scan.blocks.get(a.blockId)!;
+    const { blockId: holder } = await rex(() =>
+      deps.rex.openTerminal({ session: home.session, cwd: a.cwd, label: "swap", anchor: { blockId: a.blockId, side: "right" } }),
+    );
+    scan.blocks.set(holder, { ...home, label: "swap" });
+    try {
+      await moveBeside(scan, a, b.blockId, "right");
+      const there = scan.blocks.get(b.blockId)!.session;
+      await rex(() => deps.rex.swapBlocks(there, a.blockId, b.blockId));
+      await moveBeside(scan, b, holder, "right");
+    } finally {
+      await rex(() => deps.rex.closeBlock(home.session, holder));
+    }
+  }
+
   function others(scan: Scan): Other[] {
     const known = new Set([deps.relayBlock, ...Object.values(scan.workers).map((w) => w.blockId), ...Object.values(scan.opened).map((p) => p.blockId)]);
     const reserved = new Set(["me", ...Object.keys(scan.workers), ...Object.keys(scan.opened)]);
-    const list = [...scan.blocks].filter(([id, b]) => b.session === scan.relaySession && !known.has(id));
+    const list = visible(scan).filter(([id]) => !known.has(id));
     const clean = (label: string) => (HIDDEN_CHARS.test(label) ? "" : label);
     const count = new Map<string, number>();
     for (const [, b] of list) count.set(clean(b.label), (count.get(clean(b.label)) ?? 0) + 1);
@@ -149,16 +194,20 @@ export function makeTools(deps: ToolDeps) {
 
   async function resolve(scan: Scan, name: string): Promise<Pane | string> {
     const reg = loadRegistry(registryPath);
-    const at = (blockId: string) => scan.blocks.get(blockId)?.windowId;
+    const at = (blockId: string) => {
+      const { session, windowId } = scan.blocks.get(blockId)!;
+      return { blockId, session, windowId };
+    };
     if (name === "me") {
-      if (!deps.relayBlock) return "The relay is not running in Rex, so it has no pane to use. Start relay from a Rex tab.";
-      const session = scan.relaySession ?? (await rexSession());
-      return { name, kind: "me", session, blockId: deps.relayBlock, windowId: at(deps.relayBlock), label: name, cwd: homedir() };
+      if (!deps.relayBlock || !scan.blocks.has(deps.relayBlock)) {
+        return "The relay is not running in Rex, so it has no pane to use. Start relay from a Rex tab.";
+      }
+      return { name, kind: "me", ...at(deps.relayBlock), label: name, cwd: homedir() };
     }
     const w = scan.workers[name];
-    if (w) return { name, kind: "worker", session: w.session, blockId: w.blockId, windowId: at(w.blockId), label: name, cwd: reg[w.repo]?.path ?? homedir(), repo: w.repo };
+    if (w) return { name, kind: "worker", ...at(w.blockId), label: name, cwd: reg[w.repo]?.path ?? homedir(), repo: w.repo };
     const o = scan.opened[name];
-    if (o) return { name, kind: "opened", session: o.session, blockId: o.blockId, windowId: at(o.blockId), label: name, cwd: o.cwd, repo: o.repo };
+    if (o) return { name, kind: "opened", ...at(o.blockId), label: name, cwd: o.cwd, repo: o.repo };
     const list = others(scan);
     const found = list.find((p) => p.name === name);
     if (found) {
@@ -171,20 +220,19 @@ export function makeTools(deps: ToolDeps) {
   }
 
   async function resolveOne(name: string): Promise<[Scan, Pane] | string> {
-    const scan = await track(true);
+    const scan = await track();
     const p = await resolve(scan, name);
     return typeof p === "string" ? p : [scan, p];
   }
 
-  async function panePair(a: string, b: string): Promise<[Pane, Pane] | string> {
+  async function panePair(a: string, b: string): Promise<[Scan, Pane, Pane] | string> {
     if (a === b) return `${a} cannot be placed next to itself.`;
-    const scan = await track(true);
+    const scan = await track();
     const first = await resolve(scan, a);
     if (typeof first === "string") return first;
     const second = await resolve(scan, b);
     if (typeof second === "string") return second;
-    if (first.session !== second.session) return `${a} and ${b} are in different Rex sessions, so they cannot share a tab.`;
-    return [first, second];
+    return [scan, first, second];
   }
 
   const notWorker = (name: string) => `${name} is not a relay worker. Check sessions for the current workers.`;
@@ -246,19 +294,25 @@ export function makeTools(deps: ToolDeps) {
         deps.claudeBin ?? "claude", "--no-chrome", "--name", name,
         ...(model ? ["--model", model] : []),
         ...(effort ? ["--effort", effort] : []),
-        "--settings", workerSettings(deps.nodeBin ?? process.execPath, deps.relayName ?? "me"),
+        "--plugin-dir", WORKER_MOD,
+        "--settings", workerSettings(deps.relayName ?? "me", name),
         "--append-system-prompt", reportRule(deps.relayName ?? "me"), "--", instruction,
       ];
-      const { session, blockId } = await openWorkerTab({ label: name, cwd: reg[repo].path, argv });
+      const cwd = reg[repo].path;
+      const { blockId } = await openInRepo(
+        repo,
+        (session) => deps.rex.openTab({ session, label: name, cwd, argv }),
+        { cwd, tab: name, argv, noShell: true },
+      );
       saveWorkers(workersPath, {
         ...workers,
-        [name]: { repo, session, blockId, instruction, startedAt: new Date().toISOString(), model, effort },
+        [name]: { repo, blockId, instruction, startedAt: new Date().toISOString(), model, effort },
       });
       const warning = siblings.length
         ? ` Note: ${siblings.join(", ")} also work in this repo and share the same checkout.`
         : "";
       const settings = settingsLabel(model, effort);
-      return `started ${name} in ${repo} (tab ${name})${settings ? ` on ${settings}` : ""}.${warning}`;
+      return `started ${name} in ${repo} (tab ${name} in the ${repo} Rex session)${settings ? ` on ${settings}` : ""}.${warning}`;
     }),
 
     sessions: serial(async () => {
@@ -277,7 +331,7 @@ export function makeTools(deps: ToolDeps) {
     }),
 
     panes: serial(async () => {
-      const scan = await track(true);
+      const scan = await track();
       const reg = loadRegistry(registryPath);
       const named = new Map<string, string>();
       if (deps.relayBlock) named.set(deps.relayBlock, "me");
@@ -286,7 +340,7 @@ export function makeTools(deps: ToolDeps) {
       for (const p of others(scan)) named.set(p.blockId, p.name);
       const workerOf = new Map(Object.entries(scan.workers).map(([n, w]) => [w.blockId, w]));
       const openedOf = new Map(Object.values(scan.opened).map((p) => [p.blockId, p]));
-      const tabs = new Map<string, string[]>();
+      const tabs = new Map<string, { session: string; lines: string[] }>();
       for (const [id, b] of scan.blocks) {
         const name = named.get(id);
         if (!name) continue;
@@ -301,11 +355,13 @@ export function makeTools(deps: ToolDeps) {
           line = `- ${name}: ${kind}, ${running(program.name)}${cwd ? `, in ${oneLine(cwd)}` : ""}`;
         }
         const key = `${b.session} ${b.windowId}`;
-        tabs.set(key, [...(tabs.get(key) ?? []), line]);
+        const tab = tabs.get(key) ?? { session: oneLine(b.sessionLabel) || b.session, lines: [] };
+        tab.lines.push(line);
+        tabs.set(key, tab);
       }
       if (tabs.size === 0) return "No panes found.";
-      return [...tabs]
-        .map(([key, lines], i) => `Tab ${i + 1}${key.startsWith(`${scan.relaySession} `) ? "" : " (another Rex session)"}:\n${lines.join("\n")}`)
+      return [...tabs.values()]
+        .map(({ session, lines }, i) => `Tab ${i + 1} (session ${session}):\n${lines.join("\n")}`)
         .join("\n");
     }),
 
@@ -326,7 +382,7 @@ export function makeTools(deps: ToolDeps) {
       const found = await resolveOne(pane);
       if (typeof found === "string") return found;
       const p = found[1];
-      const result = await rex(() => deps.rex.focusBlock(p.session, p.blockId, p.windowId ?? ""));
+      const result = await rex(() => deps.rex.focusBlock(p.session, p.blockId, p.windowId));
       if (result === "shown") return `showing ${pane} in Rex.`;
       if (result === "no-app") return `selected ${pane}'s tab, but no Rex app window is open to show it. Open Rex to see it.`;
       return `selected ${pane}'s tab in its Rex session. To also switch the Rex window to it, the user can turn on Remote Control in Rex Settings under General.`;
@@ -335,8 +391,8 @@ export function makeTools(deps: ToolDeps) {
     place: serial(async ({ pane, next_to, side = "right", ratio }: { pane: string; next_to: string; side?: Side; ratio?: number }) => {
       const pair = await panePair(pane, next_to);
       if (typeof pair === "string") return pair;
-      const [moved, anchor] = pair;
-      await rex(() => deps.rex.moveBlock(moved.session, moved.blockId, side, anchor.blockId, ratio));
+      const [scan, moved, anchor] = pair;
+      await moveBeside(scan, moved, anchor.blockId, side, ratio);
       return `${pane} is now ${placeWords(side, next_to)}.`;
     }),
 
@@ -344,10 +400,23 @@ export function makeTools(deps: ToolDeps) {
       const found = await resolveOne(pane);
       if (typeof found === "string") return found;
       const [scan, p] = found;
-      const sharing = [...scan.blocks].filter(([id, b]) => b.session === p.session && b.windowId === p.windowId && id !== p.blockId).length;
-      if (sharing === 0) return `${pane} already has a tab to itself.`;
-      await rex(() => deps.rex.moveToNewTab(p.session, p.blockId, p.label, p.cwd));
-      return `${pane} is back in its own tab.`;
+      const reg = loadRegistry(registryPath);
+      const home = p.repo !== undefined && reg[p.repo] ? p.repo : undefined;
+      const homeId = home === undefined ? undefined : findSession(scan.sessions, home);
+      if (home === undefined || p.session === homeId) {
+        if (!sharesTab(scan, p.blockId)) return `${pane} already has a tab to itself.`;
+        await isolate(scan, p);
+        return `${pane} is back in its own tab.`;
+      }
+      if (homeId !== undefined) {
+        await transfer(scan, p, { session: homeId, sessionLabel: home });
+      } else {
+        const { session, windowId } = await isolate(scan, p);
+        const created = await rex(() => deps.rex.newSession({ label: home, cwd: reg[home].path }));
+        await rex(() => deps.rex.moveWindow(windowId, session, created.session));
+        await rex(() => deps.rex.closeBlock(created.session, created.blockId));
+      }
+      return `${pane} is back in its own tab in the ${home} Rex session.`;
     }),
 
     zoom: serial(async ({ pane, on = true }: { pane: string; on?: boolean }) => {
@@ -361,25 +430,27 @@ export function makeTools(deps: ToolDeps) {
     swap: serial(async ({ pane, other }: { pane: string; other: string }) => {
       const pair = await panePair(pane, other);
       if (typeof pair === "string") return pair;
-      const [a, b] = pair;
-      await rex(() => deps.rex.swapBlocks(a.session, a.blockId, b.blockId));
+      const [scan, a, b] = pair;
+      if (a.session === b.session) await rex(() => deps.rex.swapBlocks(a.session, a.blockId, b.blockId));
+      else await swapAcross(scan, a, b);
       return `swapped ${pane} and ${other}.`;
     }),
 
     showAll: serial(async () => {
-      const { workers, blocks } = await track();
+      const scan = await track();
+      const { workers } = scan;
       const names = Object.keys(workers).sort((a, b) => workers[a].startedAt.localeCompare(workers[b].startedAt) || a.localeCompare(b));
-      const session = names.length ? workers[names[0]].session : "";
-      const shown = names.filter((n) => workers[n].session === session);
-      if (shown.length < 2) return "show_all needs at least two workers in the same Rex session.";
-      const ids = shown.map((n) => workers[n].blockId);
+      if (names.length < 2) return "show_all needs at least two workers.";
+      const reg = loadRegistry(registryPath);
+      const ids = names.map((n) => workers[n].blockId);
       for (let i = 1; i < ids.length; i++) {
         const [side, anchor] = i === 1 ? (["right", ids[0]] as const) : (["below", ids[i - 2]] as const);
-        await rex(() => deps.rex.moveBlock(session, ids[i], side, anchor));
+        const cwd = reg[workers[names[i]].repo]?.path ?? homedir();
+        await moveBeside(scan, { blockId: ids[i], label: names[i], cwd }, anchor, side);
       }
-      await rex(() => deps.rex.focusBlock(session, ids[0], blocks.get(ids[0])?.windowId ?? ""));
-      const skipped = names.length - shown.length;
-      return `showing ${shown.length} workers in one tab: ${shown.join(", ")}.${skipped ? ` ${skipped} in another Rex session were left as they are.` : ""}`;
+      const first = scan.blocks.get(ids[0])!;
+      await rex(() => deps.rex.focusBlock(first.session, ids[0], first.windowId));
+      return `showing ${names.length} workers in one tab: ${names.join(", ")}.`;
     }),
 
     openPane: serial(async (req: { repo?: string; next_to?: string; side?: Side; ratio?: number; command?: string; save_as?: string }) => {
@@ -388,13 +459,12 @@ export function makeTools(deps: ToolDeps) {
       if (req.repo !== undefined && !reg[req.repo]) {
         return `${req.repo} is not registered. Registered repos: ${Object.keys(reg).sort().join(", ") || "none"}.`;
       }
-      const scan = await track(true);
+      const scan = await track();
       const anchor = req.next_to === undefined ? undefined : await resolve(scan, req.next_to);
       if (typeof anchor === "string") return anchor;
       const repoName = req.repo ?? anchor?.repo;
       if (!anchor && !repoName) return "Say which repo to open it in, or which pane to open it next to.";
       const cwd = repoName ? reg[repoName].path : anchor!.cwd;
-      const session = anchor?.session ?? (await rexSession());
 
       let label = "shell";
       let command: string | undefined;
@@ -433,15 +503,21 @@ export function makeTools(deps: ToolDeps) {
 
       const shell = deps.shell ?? process.env.SHELL ?? "/bin/sh";
       const argv = command === undefined ? undefined : [shell, "-ic", KEEP_SHELL_SCRIPT, shell, command];
-      const taken = new Set(["me", ...Object.keys(scan.workers), ...Object.keys(scan.opened), ...[...scan.blocks.values()].map((b) => b.label)]);
+      const taken = new Set(["me", ...Object.keys(scan.workers), ...Object.keys(scan.opened), ...visible(scan).map(([, b]) => b.label)]);
       const name = nextName(label, taken);
-      const { blockId } = await rex(() =>
-        deps.rex.openTerminal({
-          session, cwd, label: name, argv,
-          anchor: anchor ? { blockId: anchor.blockId, side, ratio: req.ratio } : undefined,
-        }),
-      );
-      savePanes(panesPath, { ...loadPanes(panesPath), [name]: { session, blockId, cwd, ...(repoName ? { repo: repoName } : {}), ...(command ? { command } : {}) } });
+      const { blockId } = anchor
+        ? await rex(() =>
+            deps.rex.openTerminal({
+              session: anchor.session, cwd, label: name, argv,
+              anchor: { blockId: anchor.blockId, side, ratio: req.ratio },
+            }),
+          )
+        : await openInRepo(
+            repoName!,
+            (session) => deps.rex.openTerminal({ session, cwd, label: name, argv }),
+            { cwd, tab: name, argv },
+          );
+      savePanes(panesPath, { ...loadPanes(panesPath), [name]: { blockId, cwd, ...(repoName ? { repo: repoName } : {}), ...(command ? { command } : {}) } });
       const where = anchor ? placeWords(side, req.next_to!) : "in a new tab";
       if (command === undefined) return `opened an empty terminal ${where}, in ${cwd}, as ${name}.`;
       return `running ${label} (${command}) ${where}, in ${cwd}${saved}, as ${name}. When it stops, the pane stays open as a shell.`;
@@ -475,10 +551,10 @@ export function makeTools(deps: ToolDeps) {
     }),
 
     stop: serial(async ({ worker }: { worker: string }) => {
-      const workers = await reconcile();
+      const { workers, blocks } = await track();
       const w = workers[worker];
       if (!w) return notWorker(worker);
-      await rex(() => deps.rex.closeBlock(w.session, w.blockId));
+      await rex(() => deps.rex.closeBlock(blocks.get(w.blockId)!.session, w.blockId));
       const { [worker]: _closed, ...rest } = workers;
       saveWorkers(workersPath, rest);
       return `closed ${worker}. Its conversation is kept: claude --resume ${worker} reopens it.`;

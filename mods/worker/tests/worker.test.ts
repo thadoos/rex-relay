@@ -1,0 +1,136 @@
+import { expect, mock, test } from "claude-code/testing";
+
+type Sent = { to: string; text: string };
+
+const world = (on: any, replies: string[] = [], options: { isDelivered?: boolean } = {}) => {
+  const sent: Sent[] = [];
+  const asked: string[] = [];
+  mock.env(on, { RELAY_NAME: "me", RELAY_WORKER: "api" });
+  mock.store(on);
+  on("session.id", () => ({ value: "s1" }));
+  on("session.messages", () => ({ value: [{ role: "assistant", text: "API Error: overloaded", toolUses: [] }] }));
+  on("ui.log", () => ({ value: undefined }));
+  on("session.send", (_: unknown, e: Sent) => {
+    sent.push(e);
+    return options.isDelivered === false && sent.length === 1 ? { isDelivered: false, reason: "gone" } : { isDelivered: true };
+  });
+  on("model.complete", (_: unknown, e: { prompt: string }) => {
+    asked.push(e.prompt);
+    const text = replies.shift();
+    return { value: text === undefined ? { isAnswered: false, reason: "empty-reply" } : { isAnswered: true, text } };
+  });
+  on("turn.start", (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }));
+  on("turn.complete", (_: unknown, e: { answer: string }) => ({ text: e.answer }));
+  on("turn.step", async function* (_: unknown, e: { turnId: string; index: number }) {
+    return { turnId: e.turnId, index: e.index, answer: ["looking first", "all **done**\n\n```\nx <y> \"z\"\n```"][e.index], toolUses: [], stopReason: "end_turn", usage: null };
+  });
+  on("prompt.submit", (_: unknown, e: { text: string }) => ({ text: e.text }));
+  on("session.receive", (_: unknown, e: { text: string }) => ({ text: e.text }));
+  on("session.state", (_: unknown, e: { status: string }) => ({ status: e.status }));
+  on("classic.PermissionRequest", () => ({}));
+  return { sent, asked };
+};
+
+const step = async ($: any, index: number) => {
+  for await (const _ of $.turn.step({ turnId: "t", index, model: "m", messageCount: 1 }));
+};
+
+const complete = ($: any, answer: string, reason = "answer") =>
+  $.turn.complete({ answer, reason, isAborted: reason === "aborted", durationMs: 1, turnId: "t" });
+
+const ask = ($: any, text: string) => $.prompt.submit({ text, origin: { kind: "composer" }, wait: false });
+
+const fromRelay = (body: string) => `<cross-session-message from="uds:/tmp/a.sock" from-name="me">\n${body}\n</cross-session-message>`;
+
+test("every text block of the turn is sent once, verbatim, under a header", async ($, on) => {
+  const { sent } = world(on, ["NEW: Fix PDF export crash"]);
+  await ask($, "the export crashes, fix it");
+  await $.turn.start({ text: "the export crashes, fix it", turnId: "t" });
+  await step($, 0);
+  await step($, 1);
+  await complete($, "all **done**\n\n```\nx <y> \"z\"\n```");
+  expect(sent.length).toBe(1);
+  expect(sent[0]?.to).toBe("me");
+  expect(sent[0]?.text).toBe('## [api] Fix PDF export crash\n\nlooking first\n\nall **done**\n\n```\nx <y> "z"\n```');
+});
+
+test("the title is kept on follow-ups, changes on a new task and survives a failed title call", async ($, on) => {
+  const { sent, asked } = world(on, ["NEW: Fix PDF export crash", "KEEP", "NEW: Add dark mode to the settings screen right now please and thanks"]);
+  await ask($, "fix the export");
+  await complete($, "a");
+  await $.session.receive({ origin: { kind: "peer" }, text: fromRelay("yes commit") });
+  await complete($, "b");
+  await ask($, "new task: dark mode");
+  await complete($, "c");
+  await ask($, "another");
+  await complete($, "d");
+  const titles = sent.map((s) => s.text.split("\n")[0]);
+  expect(titles[0]).toBe("## [api] Fix PDF export crash");
+  expect(titles[1]).toBe("## [api] Fix PDF export crash");
+  expect(titles[2]).toBe("## [api] Add dark mode to the settings screen right now");
+  expect(titles[3]).toBe(titles[2]);
+  expect(asked[1]).toContain("yes commit");
+});
+
+test("the first instruction names the task even when no prompt event carried it", async ($, on) => {
+  const { sent } = world(on);
+  await $.turn.start({ text: "look at the flaky test in the payments module and fix it please", turnId: "t" });
+  await complete($, "ok");
+  expect(sent[0]?.text).toBe("## [api] look at the flaky test in the payments module\n\nok");
+});
+
+test("interrupted, failed and empty turns send a notice", async ($, on) => {
+  const { sent } = world(on);
+  await complete($, "half an ans", "aborted");
+  await complete($, "", "error");
+  await complete($, "");
+  expect(sent[0]?.text).toContain("Interrupted in tab api");
+  expect(sent[0]?.text).toContain("half an ans");
+  expect(sent[1]?.text).toContain("API error");
+  expect(sent[1]?.text).toContain("API Error: overloaded");
+  expect(sent[2]?.text).toContain("ended without a reply");
+});
+
+test("a subagent's turn is not forwarded", async ($, on) => {
+  const { sent } = world(on);
+  await $.turn.complete({ answer: "sub", reason: "answer", isAborted: false, durationMs: 1, turnId: "t", agentId: "a1" });
+  expect(sent.length).toBe(0);
+});
+
+test("a permission wait is announced once with what is asked", async ($, on) => {
+  const { sent } = world(on);
+  await $.classic.PermissionRequest({ tool_name: "Bash", tool_input: { command: "git push" } });
+  await $.session.state({ status: "waiting", waitingFor: "permission prompt" });
+  await $.session.state({ status: "waiting", waitingFor: "permission prompt" });
+  await $.session.state({ status: "busy" });
+  expect(sent.length).toBe(1);
+  expect(sent[0]?.text).toContain("Waiting for you (permission prompt). Answer it in tab api.");
+  expect(sent[0]?.text).toContain("git push");
+});
+
+test("a question is announced with its options, and an open dialog is not a wait", async ($, on) => {
+  const { sent } = world(on);
+  await $.session.state({ status: "waiting", waitingFor: "dialog open" });
+  expect(sent.length).toBe(0);
+  await $.classic.PermissionRequest({ tool_name: "AskUserQuestion", tool_input: { questions: [{ question: "Which colour?", options: [{ label: "Red" }, { label: "Blue" }] }] } });
+  await $.session.state({ status: "waiting", waitingFor: "input needed" });
+  expect(sent[0]?.text).toContain("Which colour?\n- Red\n- Blue");
+});
+
+test("an undelivered reply is followed by a short notice", async ($, on) => {
+  const { sent } = world(on, [], { isDelivered: false });
+  await complete($, "long answer");
+  expect(sent.length).toBe(2);
+  expect(sent[1]?.text).toContain("could not be forwarded");
+});
+
+test("the model cannot message the relay a second copy, by name or address", async ($, on) => {
+  const { sent } = world(on);
+  await $.session.receive({ origin: { kind: "peer" }, text: fromRelay("hi") });
+  for (const to of ["me", "uds:/tmp/a.sock"]) {
+    const refused = await $.session.send({ to, text: "done", origin: { kind: "model" } });
+    expect(refused.isDelivered).toBe(false);
+  }
+  await $.session.send({ to: "other", text: "done", origin: { kind: "model" } });
+  expect(sent.map((s) => s.to)).toEqual(["other"]);
+});

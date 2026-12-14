@@ -1,0 +1,5 @@
+{
+  "name": "relay-worker",
+  "version": "0.1.0",
+  "description": "Forwards a relay worker's replies, errors and permission waits to the relay session verbatim"
+}

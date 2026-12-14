@@ -6,3 +6,4 @@ mcp.json
 .superpowers/
 panes.json
 defaults.json
+mods/*/tsconfig.json

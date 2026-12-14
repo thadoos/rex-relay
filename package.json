@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test --test-reporter=dot \"test/**/*.test.ts\"",
+    "test:mods": "claude plugin test mods/worker && claude plugin test mods/relay",
     "typecheck": "tsc"
   },
   "dependencies": {

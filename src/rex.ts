@@ -3,7 +3,6 @@ import { ExecError, realExec, type Exec } from "./exec.ts";
 export type { Exec } from "./exec.ts";
 
 export const DEFAULT_REX = "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex";
-export const FALLBACK_SESSION_LABEL = "relay";
 export const SIDES = ["right", "left", "above", "below"] as const;
 
 export type Side = (typeof SIDES)[number];
@@ -16,6 +15,15 @@ export type TerminalRequest = {
   anchor?: { blockId: string; side: Side; ratio?: number };
 };
 
+export type SessionRequest = {
+  label: string;
+  cwd: string;
+  tab?: string;
+  argv?: string[];
+  noShell?: boolean;
+};
+
+export type SessionRef = { id: string; label: string };
 export type BlockInfo = { windowId: string; label: string };
 export type Program = { name?: string; cwd?: string; pid?: number };
 
@@ -29,13 +37,14 @@ export interface Rex {
   moveBlock(session: string, blockId: string, side: Side, anchorId: string, ratio?: number): Promise<void>;
   swapBlocks(session: string, a: string, b: string): Promise<void>;
   zoomBlock(session: string, blockId: string, on: boolean): Promise<void>;
-  moveToNewTab(session: string, blockId: string, label: string, cwd: string): Promise<void>;
+  moveToNewTab(session: string, blockId: string, label: string, cwd: string): Promise<string>;
+  moveWindow(windowId: string, from: string, to: string): Promise<void>;
   openTerminal(o: TerminalRequest): Promise<{ blockId: string; windowId?: string }>;
-  sessionOf(target: string): Promise<string>;
-  ensureSession(label: string, cwd: string): Promise<string>;
+  sessions(): Promise<SessionRef[]>;
+  newSession(o: SessionRequest): Promise<{ session: string; windowId: string; blockId: string }>;
 }
 
-type WindowList = { session_id: string };
+type NewSession = { session_id: string; initial_windows: Array<{ window_id: string; block_ids: string[] }> };
 type BlockList = { blocks: Array<{ block_id: string; window_id: string; label?: string }> };
 type ProcessInfo = { foreground?: { name?: string; cwd?: string; pid?: number } };
 type SessionList = { sessions: Array<{ session_id: string; label: string }> };
@@ -105,7 +114,7 @@ export function realRex(bin: string = DEFAULT_REX, exec: Exec = realExec): Rex {
       await exec(bin, ["zoom", "-s", session, blockId, on ? "--on" : "--off"]);
     },
     async moveToNewTab(session, blockId, label, cwd) {
-      const holder = await json<{ block_ids: string[] }>([
+      const holder = await json<{ window_id: string; block_ids: string[] }>([
         "window", "new", label, "-s", session, "-c", cwd, "--focus=false", "--json",
       ]);
       const holderId = holder.block_ids[0];
@@ -114,6 +123,10 @@ export function realRex(bin: string = DEFAULT_REX, exec: Exec = realExec): Rex {
       } finally {
         await exec(bin, ["block", "close", "-s", session, holderId]);
       }
+      return holder.window_id;
+    },
+    async moveWindow(windowId, from, to) {
+      await exec(bin, ["window", "move", windowId, "-s", from, "--to", to]);
     },
     async openTerminal({ session, cwd, label, argv, anchor }) {
       const command = argv?.length ? ["--", ...argv] : [];
@@ -131,20 +144,20 @@ export function realRex(bin: string = DEFAULT_REX, exec: Exec = realExec): Rex {
       await exec(bin, ["block", "rename", "-s", session, blockId, label]);
       return { blockId, windowId: created.window_id };
     },
-    async sessionOf(target) {
-      return (await json<WindowList>(["window", "ls", "-s", target, "--json"])).session_id;
+    async sessions() {
+      return (await json<SessionList>(["ls", "--json"])).sessions.map((s) => ({ id: s.session_id, label: s.label ?? "" }));
     },
-    async ensureSession(label, cwd) {
-      const found = (await json<SessionList>(["ls", "--json"])).sessions.find((s) => s.label === label);
-      if (found) return found.session_id;
-      return (await json<{ session_id: string }>(["new", label, "-c", cwd, "--json"])).session_id;
+    async newSession({ label, cwd, tab, argv, noShell }) {
+      const created = await json<NewSession>([
+        "new", label, "-c", cwd, ...(tab === undefined ? [] : ["--window", tab]), ...(noShell ? ["--shell=none"] : []),
+        "--json", ...(argv?.length ? ["--", ...argv] : []),
+      ]);
+      const window = created.initial_windows[0];
+      const blockId = window.block_ids[0];
+      if (tab !== undefined) await exec(bin, ["block", "rename", "-s", created.session_id, blockId, tab]);
+      return { session: created.session_id, windowId: window.window_id, blockId };
     },
   };
-}
-
-export async function relaySession(env: NodeJS.ProcessEnv, rex: Rex, home: string): Promise<string> {
-  if (env.REX_BLOCK) return rex.sessionOf(env.REX_BLOCK);
-  return rex.ensureSession(FALLBACK_SESSION_LABEL, home);
 }
 
 export function isMissingSession(error: unknown): boolean {
