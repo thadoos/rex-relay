@@ -1,0 +1,71 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
+import { loadRegistry } from "../src/registry.ts";
+
+const CLI = join(import.meta.dirname, "..", "bin", "relay-repos");
+
+const setup = () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "relay-home-")));
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), "relay-cli-")));
+  execFileSync("git", ["init", "-q", repo]);
+  mkdirSync(join(repo, "sub"));
+  return { home, repo };
+};
+
+const cli = (home: string, cwd: string, ...args: string[]) => {
+  const r = spawnSync(CLI, args, { cwd, env: { ...process.env, RELAY_HOME: home }, encoding: "utf8" });
+  return { code: r.status, out: r.stdout + r.stderr };
+};
+
+test("add with no arguments registers the current repo under its folder name", () => {
+  const { home, repo } = setup();
+  const r = cli(home, join(repo, "sub"), "add", "--desc", "Test repo");
+  assert.equal(r.code, 0, r.out);
+  const name = repo.split("/").pop()!.replace(/[^A-Za-z0-9_-]/g, "-");
+  assert.match(r.out, new RegExp(`registered ${name} -> ${repo}`));
+  assert.deepEqual(loadRegistry(join(home, "repos.json"))[name], { path: repo, desc: "Test repo" });
+});
+
+test("a second add of the same repo is refused", () => {
+  const { home, repo } = setup();
+  cli(home, repo, "add");
+  const r = cli(home, repo, "add", "--name", "other");
+  assert.equal(r.code, 1);
+  assert.match(r.out, /already registered/);
+});
+
+test("ls lists name, path and description", () => {
+  const { home, repo } = setup();
+  cli(home, repo, "add", "--name", "api", "--desc", "The API");
+  const r = cli(home, repo, "ls");
+  assert.equal(r.code, 0);
+  assert.match(r.out, /api\s+.*The API/);
+  assert.ok(r.out.includes(repo));
+});
+
+test("desc with one argument sets the current repo's description", () => {
+  const { home, repo } = setup();
+  cli(home, repo, "add", "--name", "api");
+  const r = cli(home, join(repo, "sub"), "desc", "New text");
+  assert.equal(r.code, 0, r.out);
+  assert.equal(loadRegistry(join(home, "repos.json")).api.desc, "New text");
+});
+
+test("rm with no argument removes the current repo", () => {
+  const { home, repo } = setup();
+  cli(home, repo, "add", "--name", "api");
+  const r = cli(home, repo, "rm");
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(loadRegistry(join(home, "repos.json")), {});
+});
+
+test("an unknown command exits 1 with usage", () => {
+  const { home, repo } = setup();
+  const r = cli(home, repo, "bogus");
+  assert.equal(r.code, 1);
+  assert.match(r.out, /usage/i);
+});

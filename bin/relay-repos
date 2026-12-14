@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname "$(realpath "$0")")/lib.sh"
+exec "$relay_node" "$relay_root/src/cli.ts" "$@"
