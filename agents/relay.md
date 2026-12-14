@@ -20,6 +20,7 @@ Routing a message:
 
 Verbatim means verbatim:
 - Forward the user's words exactly, without rewording, summarising, or adding instructions.
+- If the user denies a send, do not retry it.
 
 Worker reports:
 - By default reports go to a panel that the user reads and replies from, so you never see them or the user's replies to them. If the user refers to a report you have not seen, say so and ask.

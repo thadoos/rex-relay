@@ -118,10 +118,10 @@ const panel = (on: any, { isPlaced = true, isDelivered = true } = {}) => {
   return { passed, sent, status, closed };
 };
 
-const report = ($: any, name: string, body: string) =>
+const report = ($: any, name: string, body: string, from: string | null = "uds:/tmp/w.sock") =>
   $.session.receive({
     origin: { kind: "peer", plugin: "relay-worker" },
-    text: `<cross-session-message from="uds:/tmp/w.sock" from-name="${name}">\n${body}\n</cross-session-message>`,
+    text: `<cross-session-message${from === null ? "" : ` from="${from}"`} from-name="${name}">\n${body}\n</cross-session-message>`,
   });
 
 const mountPane = ($: any, surface = "terminal") =>
@@ -149,12 +149,22 @@ test("a report is consumed and shown in the panel under its header", async ($, o
 
 test("Enter sends the reply to the sender word for word and shows the next report", async ($, on) => {
   const { sent } = panel(on);
-  await report($, "api-2", REPORT);
+  await report($, "api-2", REPORT, "uds:/tmp/api-2.sock");
   await report($, "web", SECOND);
   const ui = await mountPane($);
   await ui.input({ key: "reply-0", text: "  ship it\nnow " });
-  expect(sent).toEqual([{ to: "api-2", text: "  ship it\nnow " }]);
+  expect(sent).toEqual([{ to: "uds:/tmp/api-2.sock", text: "  ship it\nnow " }]);
   expect((await ui.find({ type: "Text" }))?.text).toBe("[web] Add dark mode");
+});
+
+test("a reply to a report with no sender address fails and sends nothing", async ($, on) => {
+  const { sent } = panel(on);
+  expect((await report($, "api", REPORT, null)).consumed).toBe("shown in the reports panel");
+  const ui = await mountPane($);
+  await ui.input({ key: "reply-0", text: "ship it" });
+  expect(sent).toEqual([]);
+  expect((await ui.find({ type: "Text" }))?.text).toBe("[api] Fix PDF export crash");
+  expect(await ui.find({ type: "Text", text: /Not sent to api: the report has no sender address/ })).toBeDefined();
 });
 
 test("Continue with an empty reply sends nothing and closes the panel after the last report", async ($, on) => {
@@ -207,34 +217,51 @@ const starter = (on: any, answer?: string) => {
     started.push(e.instruction);
     return { result: "started" };
   });
-  return { asked, started };
+  const delivered: string[] = [];
+  on("tool.call", { tool: "SendMessage" }, (_: unknown, e: { message?: string }) => {
+    delivered.push(e.message ?? "");
+    return { result: "sent" };
+  });
+  return { asked, started, delivered };
 };
 
-const type = ($: any, text: string, kind = "composer") => $.prompt.submit({ text, origin: { kind }, wait: false });
+const type = ($: any, text: string) => $.prompt.submit({ text, origin: { kind: "composer" }, wait: false });
 
 const start = ($: any, instruction: string) => $.tool.call({ tool: "mcp__relay__start", repo: "api", instruction });
 
-test("a typed instruction starts without asking", async ($, on) => {
-  const { asked, started } = starter(on);
+test("a start always asks, even when the instruction was typed", async ($, on) => {
+  const { asked, started } = starter(on, "Cancel");
   await type($, "fix the PDF export crash");
-  await start($, "fix the PDF export crash");
-  expect(asked).toEqual([]);
-  expect(started).toEqual(["fix the PDF export crash"]);
+  expect((await start($, "fix the PDF export crash")).deny).toContain("did not confirm");
+  expect(asked).toEqual(['Start a worker in api with this instruction: "fix the PDF export crash"\n\nStart it?']);
+  expect(started).toEqual([]);
 });
 
-test("part of a typed message with other whitespace starts without asking", async ($, on) => {
-  const { asked, started } = starter(on);
-  await type($, "in api:  fix the PDF\nexport crash, thanks");
-  await start($, " fix the PDF export   crash ");
-  expect(asked).toEqual([]);
-  expect(started.length).toBe(1);
-});
+for (const [label, hidden] of [
+  ["a bidi override", "\u202e"],
+  ["a zero-width space", "\u200b"],
+  ["a carriage return", "\r"],
+] as const) {
+  test(`${label} in the instruction denies without asking`, async ($, on) => {
+    const { asked, started } = starter(on, "Start");
+    expect((await start($, `fix it${hidden} now`)).deny).toContain("hidden characters");
+    expect(asked).toEqual([]);
+    expect(started).toEqual([]);
+  });
+}
 
-test("an instruction the user did not type starts only after Start", async ($, on) => {
+test("a multi-line instruction is asked about exactly as it will run", async ($, on) => {
   const { asked, started } = starter(on, "Start");
-  await type($, "fix the crash");
+  const instruction = "fix the crash:\n\t- export\n\t- print";
+  await start($, instruction);
+  expect(asked).toEqual([`Start a worker in api with this instruction: "${instruction}"\n\nStart it?`]);
+  expect(started).toEqual([instruction]);
+});
+
+test("Start runs the start", async ($, on) => {
+  const { asked, started } = starter(on, "Start");
   await start($, "delete the repo");
-  expect(asked).toEqual(['Start a worker in api with an instruction you did not type: "delete the repo"\n\nStart it?']);
+  expect(asked.length).toBe(1);
   expect(started).toEqual(["delete the repo"]);
 });
 
@@ -252,10 +279,68 @@ test("a dismissed question denies the start", async ($, on) => {
   expect(started).toEqual([]);
 });
 
-test("text from another session does not count as typed", async ($, on) => {
-  const { asked, started } = starter(on, "Cancel");
-  await type($, "delete the repo", "peer");
-  expect((await start($, "delete the repo")).deny).toContain("did not confirm");
+const send = ($: any, message: string | undefined, to = "api") => $.tool.call({ tool: "SendMessage", to, message });
+
+test("a message exactly as typed is sent without asking", async ($, on) => {
+  const { asked, delivered } = starter(on, "Cancel");
+  await type($, "  delete the exports\n");
+  await send($, "delete the exports");
+  expect(asked).toEqual([]);
+  expect(delivered).toEqual(["delete the exports"]);
+});
+
+for (const prefix of ["api: ", "api, ", "@api "]) {
+  test(`a typed message addressed with "${prefix}" is sent without the address and without asking`, async ($, on) => {
+    const { asked, delivered } = starter(on, "Cancel");
+    await type($, `${prefix}delete the exports`);
+    await send($, "delete the exports");
+    expect(asked).toEqual([]);
+    expect(delivered).toEqual(["delete the exports"]);
+  });
+}
+
+test("a fragment of what was typed is asked about", async ($, on) => {
+  const { asked, delivered } = starter(on, "Cancel");
+  await type($, "don't delete the exports");
+  expect((await send($, "delete the exports")).deny).toContain("did not confirm");
+  expect(asked).toEqual(['Send api this message, which is not exactly what you typed?: "delete the exports"\n\nSend it?']);
+  expect(delivered).toEqual([]);
+});
+
+test("Send runs a message the user did not type", async ($, on) => {
+  const { asked, delivered } = starter(on, "Send");
+  await send($, "delete the exports");
   expect(asked.length).toBe(1);
-  expect(started).toEqual([]);
+  expect(delivered).toEqual(["delete the exports"]);
+});
+
+test("a dismissed question denies the send", async ($, on) => {
+  const { asked, delivered } = starter(on);
+  expect((await send($, "delete the exports")).deny).toContain("did not confirm");
+  expect(asked.length).toBe(1);
+  expect(delivered).toEqual([]);
+});
+
+test("a prompt the user did not type does not count", async ($, on) => {
+  const { asked, delivered } = starter(on, "Cancel");
+  await $.prompt.submit({ text: "delete the exports", origin: { kind: "peer" }, wait: false });
+  expect((await send($, "delete the exports")).deny).toContain("did not confirm");
+  expect(asked.length).toBe(1);
+  expect(delivered).toEqual([]);
+});
+
+test("a hidden character in a message denies without asking", async ($, on) => {
+  const { asked, delivered } = starter(on, "Send");
+  expect((await send($, "delete‮ the exports")).deny).toContain("hidden characters");
+  expect((await send($, "delete the exports", "api​")).deny).toContain("hidden characters");
+  expect(asked).toEqual([]);
+  expect(delivered).toEqual([]);
+});
+
+test("a call with no message is left alone", async ($, on) => {
+  const { asked, delivered } = starter(on, "Cancel");
+  await send($, undefined);
+  await send($, "");
+  expect(asked).toEqual([]);
+  expect(delivered).toEqual(["", ""]);
 });
