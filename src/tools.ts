@@ -1,4 +1,6 @@
+import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Claude, LiveSession } from "./claude.ts";
 import { hasChildren as realHasChildren, isMissingSession, type Rex, type SessionRef, type SessionRequest, type Side } from "./rex.ts";
@@ -27,6 +29,7 @@ export type ToolDeps = {
   choose(message: string, options: string[]): Promise<string | null>;
   claudeBin?: string;
   relayName?: string;
+  attachmentsDir?: string;
   shell?: string;
   hasChildren?: (pid: number | undefined) => Promise<boolean>;
 };
@@ -290,10 +293,13 @@ export function makeTools(deps: ToolDeps) {
       const taken = new Set([...Object.keys(workers), ...Object.keys(opened), ...live.map((s) => s.name).filter((n): n is string => !!n)]);
       const name = nextName(repo, taken);
       const siblings = Object.keys(workers).filter((n) => workers[n].repo === repo);
+      const attachmentsDir = deps.attachmentsDir ?? join(homedir(), ".claude", "relay-attachments");
+      mkdirSync(attachmentsDir, { recursive: true });
       const argv = [
         deps.claudeBin ?? "claude", "--no-chrome", "--name", name,
         ...(model ? ["--model", model] : []),
         ...(effort ? ["--effort", effort] : []),
+        "--add-dir", attachmentsDir,
         "--plugin-dir", WORKER_MOD,
         "--settings", workerSettings(deps.relayName ?? "me", name),
         "--append-system-prompt", reportRule(deps.relayName ?? "me"), "--", instruction,
