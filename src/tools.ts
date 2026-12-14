@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import type { Claude, LiveSession } from "./claude.ts";
-import { isMissingSession, type Rex, type Side } from "./rex.ts";
+import { hasChildren as realHasChildren, isMissingSession, type Rex, type Side } from "./rex.ts";
 import { panesFile, reposFile, workersFile } from "./paths.ts";
 import { HIDDEN_CHARS, loadRegistry, NAME_PATTERN, planAdd, planCommand, resolveRepoPath, setCommand, updateRegistry } from "./registry.ts";
 import { loadWorkers, saveWorkers, type Workers } from "./workers.ts";
@@ -30,6 +30,7 @@ export type ToolDeps = {
   choose(message: string, options: string[]): Promise<string | null>;
   claudeBin?: string;
   shell?: string;
+  hasChildren?: (pid: number | undefined) => Promise<boolean>;
 };
 
 export type Tools = ReturnType<typeof makeTools>;
@@ -296,6 +297,10 @@ export function makeTools(deps: ToolDeps) {
       const found = await resolveOne(pane);
       if (typeof found === "string") return found;
       const p = found[1];
+      if (p.kind === "other") {
+        const message = [`Show ${pane}'s screen in the relay chat?`, `Pane: ${pane}`, `Folder: ${oneLine(p.cwd)}`].join("\n");
+        if (!(await deps.confirm(message))) return `The user did not confirm. Nothing from ${pane} was shown.`;
+      }
       const count = Math.min(Math.max(1, lines ?? DEFAULT_LOG_LINES), MAX_LOG_LINES);
       const screen = (await rex(() => deps.rex.capture(p.session, p.blockId))).replace(/\n+$/, "");
       return screen.split("\n").slice(-count).join("\n");
@@ -433,12 +438,14 @@ export function makeTools(deps: ToolDeps) {
       if (p.kind === "me") return "The relay cannot close itself.";
       if (p.kind === "worker") return `${pane} is a worker. Use stop to end it, and only when the user asks.`;
       const program = await rex(() => deps.rex.program(p.session, p.blockId));
-      if (!(p.kind === "opened" && isShell(program.name))) {
+      const busy = await (deps.hasChildren ?? realHasChildren)(program.pid);
+      const emptyShell = p.kind === "opened" && !scan.opened[pane]?.command && isShell(program.name) && !busy;
+      if (!emptyShell) {
         const message = [
           "Close this pane?",
           `Pane: ${pane}`,
           `Folder: ${oneLine(p.cwd)}`,
-          `Running: ${isShell(program.name) ? "idle shell" : oneLine(program.name ?? "unknown")}`,
+          `Running: ${oneLine(program.name ?? "unknown")}${busy ? ", with programs started from it" : ""}`,
           "Whatever runs in it will be stopped.",
         ].join("\n");
         if (!(await deps.confirm(message))) return `The user did not confirm. ${pane} was left open.`;

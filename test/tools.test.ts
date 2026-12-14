@@ -80,7 +80,7 @@ const fakeRex = () => {
   return { rex, windows, ops };
 };
 
-const setup = (opts: { live?: LiveSession[]; confirm?: boolean; rex?: Partial<Rex>; session?: (fresh?: boolean) => Promise<string>; onConfirm?: () => void; relayBlock?: string; choose?: (options: string[]) => string | null } = {}) => {
+const setup = (opts: { busy?: boolean; live?: LiveSession[]; confirm?: boolean; rex?: Partial<Rex>; session?: (fresh?: boolean) => Promise<string>; onConfirm?: () => void; relayBlock?: string; choose?: (options: string[]) => string | null } = {}) => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "relay-tools-")));
   const repo = realpathSync(mkdtempSync(join(tmpdir(), "relay-repo-")));
   execFileSync("git", ["init", "-q", repo]);
@@ -110,6 +110,7 @@ const setup = (opts: { live?: LiveSession[]; confirm?: boolean; rex?: Partial<Re
       return opts.choose ? opts.choose(options) : null;
     },
     shell: "/bin/zsh",
+    hasChildren: async () => opts.busy ?? false,
   });
   return { tools, windows, ops, live, home, repo, prompts };
 };
@@ -650,10 +651,26 @@ test("a pane opened beside an opened command pane inherits its repo's commands",
   assert.match(s.ops[0], /^terminal split \S+ right \/code\/api dev :: npm run dev$/);
 });
 
-test("logs reads any pane's screen", async () => {
-  const s = setup();
+test("logs asks before reading one of the user's own panes", async () => {
+  const s = setup({ confirm: true });
   userPane(s.windows, "block:u1", "notes", { screen: "hello\nworld" });
   assert.equal(await s.tools.logs({ pane: "notes", lines: 1 }), "world");
+  assert.match(s.prompts[0], /^Show notes's screen in the relay chat\?$/m);
+  assert.match(s.prompts[0], /^Folder: \/home\/notes$/m);
+});
+
+test("logs shows nothing from the user's pane when the pop-up is declined", async () => {
+  const s = setup({ confirm: false });
+  userPane(s.windows, "block:u1", "notes", { screen: "secret" });
+  assert.doesNotMatch(await s.tools.logs({ pane: "notes" }), /secret/);
+});
+
+test("logs reads panes the relay opened without asking", async () => {
+  const s = setup();
+  await s.tools.openPane({ repo: "api" });
+  [...s.windows.values()][0].screen = "out";
+  assert.equal(await s.tools.logs({ pane: "shell" }), "out");
+  assert.equal(s.prompts.length, 0);
 });
 
 test("own_tab works for the user's panes, starting the holder in the pane's folder", async () => {
@@ -668,6 +685,21 @@ test("place can move the relay's own pane", async () => {
   userPane(s.windows, "block:me", "me");
   await s.tools.place({ pane: "me", next_to: "api" });
   assert.deepEqual(s.ops, ["move block:me right block:1"]);
+});
+
+test("close_pane asks when the relay's empty shell has background jobs", async () => {
+  const s = setup({ busy: true, confirm: false });
+  await s.tools.openPane({ repo: "api" });
+  assert.match(await s.tools.closePane({ pane: "shell" }), /did not confirm/);
+  assert.match(s.prompts[0], /^Running: zsh, with programs started from it$/m);
+  assert.equal(s.windows.size, 1);
+});
+
+test("close_pane asks for a finished command pane even when its shell is idle", async () => {
+  const s = setup({ confirm: false });
+  await s.tools.openPane({ repo: "api", command: "dev" });
+  [...s.windows.values()][0].program = "zsh";
+  assert.match(await s.tools.closePane({ pane: "dev" }), /did not confirm/);
 });
 
 test("close_pane closes an idle shell the relay opened without asking", async () => {
@@ -693,7 +725,7 @@ test("close_pane asks first for the user's own panes, even idle ones, and closes
   const s = setup({ confirm: true });
   userPane(s.windows, "block:u1", "notes");
   assert.match(await s.tools.closePane({ pane: "notes" }), /closed notes/);
-  assert.match(s.prompts[0], /^Running: idle shell$/m);
+  assert.match(s.prompts[0], /^Running: zsh$/m);
   assert.equal(s.windows.size, 0);
 });
 
@@ -705,3 +737,4 @@ test("close_pane refuses the relay and sends workers to stop", async () => {
   assert.equal(s.prompts.length, 0);
   assert.equal(s.windows.size, 1);
 });
+

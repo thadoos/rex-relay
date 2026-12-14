@@ -17,7 +17,7 @@ export type TerminalRequest = {
 };
 
 export type BlockInfo = { windowId: string; label: string };
-export type Program = { name?: string; cwd?: string };
+export type Program = { name?: string; cwd?: string; pid?: number };
 
 export interface Rex {
   openTab(o: { session: string; label: string; cwd: string; argv: string[] }): Promise<{ windowId: string; blockId: string }>;
@@ -37,7 +37,7 @@ export interface Rex {
 
 type WindowList = { session_id: string };
 type BlockList = { blocks: Array<{ block_id: string; window_id: string; label?: string }> };
-type ProcessInfo = { foreground?: { name?: string; cwd?: string } };
+type ProcessInfo = { foreground?: { name?: string; cwd?: string; pid?: number } };
 type SessionList = { sessions: Array<{ session_id: string; label: string }> };
 type ClientList = { clients: Array<{ client_id: string; info?: { kind?: string }; connection_state?: string }> };
 
@@ -65,7 +65,11 @@ export function realRex(bin: string = DEFAULT_REX, exec: Exec = realExec): Rex {
     async program(session, blockId) {
       const info = await json<ProcessInfo>(["block", "call", "-s", session, "-b", blockId, "process"]);
       const fg = info.foreground;
-      return { ...(fg?.name ? { name: fg.name } : {}), ...(fg?.cwd ? { cwd: fg.cwd } : {}) };
+      return {
+        ...(fg?.name ? { name: fg.name } : {}),
+        ...(fg?.cwd ? { cwd: fg.cwd } : {}),
+        ...(typeof fg?.pid === "number" ? { pid: fg.pid } : {}),
+      };
     },
     capture(session, blockId) {
       return exec(bin, ["capture", "-s", session, "-b", blockId, "--trim"]);
@@ -145,4 +149,14 @@ export async function relaySession(env: NodeJS.ProcessEnv, rex: Rex, home: strin
 
 export function isMissingSession(error: unknown): boolean {
   return error instanceof ExecError && error.exitCode === 3 && /not found/.test(error.message);
+}
+
+export async function hasChildren(pid: number | undefined, exec: Exec = realExec): Promise<boolean> {
+  if (pid === undefined) return true;
+  try {
+    return (await exec("/usr/bin/pgrep", ["-P", String(pid)])).trim() !== "";
+  } catch (error) {
+    if (error instanceof ExecError && error.exitCode === 1) return false;
+    return true;
+  }
 }

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { realRex, relaySession, type Exec } from "../src/rex.ts";
+import { hasChildren, realRex, relaySession, type Exec } from "../src/rex.ts";
 import { realClaude } from "../src/claude.ts";
 import { ExecError } from "../src/exec.ts";
 import { resolveOnPath } from "../src/which.ts";
@@ -192,4 +192,11 @@ test("resolveOnPath finds an executable on PATH", () => {
   assert.equal(resolveOnPath("sh", "/nope:/bin"), "/bin/sh");
   assert.equal(resolveOnPath("/bin/sh", ""), "/bin/sh");
   assert.throws(() => resolveOnPath("no-such-binary-xyz", "/bin"), /not found on PATH/);
+});
+
+test("hasChildren is false only when pgrep finds no child processes", async () => {
+  assert.equal(await hasChildren(10, async () => { throw new ExecError("", 1); }), false);
+  assert.equal(await hasChildren(10, async () => "42\n"), true);
+  assert.equal(await hasChildren(10, async () => { throw new ExecError("boom", 2); }), true);
+  assert.equal(await hasChildren(undefined, async () => ""), true);
 });

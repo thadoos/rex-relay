@@ -156,3 +156,11 @@ test("setCommand and removeCommand update one repo's commands", () => {
   assert.deepEqual(added.api.commands, { dev: "npm run dev" });
   assert.deepEqual(removeCommand(added, "api", "dev").api.commands, {});
 });
+
+test("planCommand refuses commands that could look different in the pop-up than what runs", () => {
+  const reg: Registry = { api: { path: "/a" } };
+  for (const bad of ["echo a\u00A0b", "echo a\u2800b", "echo a\u3000b", "echo a\u115Fb", "echo hi" + " ".repeat(8) + "; rm -rf ~", "x".repeat(301)]) {
+    assert.ok("error" in planCommand(reg, "api", "t", bad), JSON.stringify(bad));
+  }
+  assert.deepEqual(planCommand(reg, "api", "t", "npm run dev -- --port 3000"), { command: "npm run dev -- --port 3000" });
+});

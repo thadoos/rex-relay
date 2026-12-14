@@ -10,6 +10,8 @@ export type AddRequest = { path: string; name?: string; desc?: string };
 export const NAME_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
 export const MAX_DESC_LENGTH = 200;
 const LOCK_STALE_MS = 30_000;
+export const MAX_COMMAND_LENGTH = 300;
+const BLANK_LOOKING = /[\p{Default_Ignorable_Code_Point}\u2800\u3164\uFFA0\u115F\u1160]|(?! )\p{Z}/u;
 export const HIDDEN_CHARS = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
 
 const run = promisify(execFile);
@@ -127,6 +129,12 @@ export function planCommand(
   if (!trimmed) return { error: "The command is empty." };
   if (HIDDEN_CHARS.test(trimmed)) {
     return { error: "The command contains line breaks or invisible characters. Use a single line." };
+  }
+  if (BLANK_LOOKING.test(trimmed) || / {4,}/.test(trimmed)) {
+    return { error: "The command contains unusual spacing or blank-looking characters that could hide part of it. Use plain spaces." };
+  }
+  if (trimmed.length > MAX_COMMAND_LENGTH) {
+    return { error: `The command is longer than ${MAX_COMMAND_LENGTH} characters, too long to show in full.` };
   }
   const existing = reg[repo].commands?.[name];
   if (existing !== undefined && existing !== trimmed) {
