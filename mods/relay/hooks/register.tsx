@@ -1,5 +1,6 @@
 import { atom, read, update } from "claude-code";
-import type { EngineInterface, Register } from "claude-code";
+import type { EngineInterface, PromptSubmitAttachment, Register } from "claude-code";
+import { attachmentsDir, contextFor, expired, fileNameFor, withoutAttachmentLines } from "./attachments";
 
 const TYPED = new Set(["composer", "bridge", "sdk"]);
 const WRAPPER = /^<cross-session-message\b[^>]*>\n([\s\S]*)\n<\/cross-session-message>$/;
@@ -104,6 +105,49 @@ const advance = async ($: EngineInterface, reply: { draft: string; isSending: bo
   }
 };
 
+const sweep = async ($: EngineInterface) => {
+  try {
+    const home = await $.env.get("HOME");
+    if (!home) return;
+    const dir = attachmentsDir(home);
+    const now = await $.clock.now();
+    for (const name of expired(await $.fs.list(dir), now)) await $.fs.remove(`${dir}/${name}`);
+  } catch {
+    return;
+  }
+};
+
+const saveAttachment = async ($: EngineInterface, id: string | undefined, index: number) => {
+  const home = await $.env.get("HOME");
+  if (!home) throw new Error("HOME is not set");
+  if (!id) throw new Error("it has no id");
+  const media = await $.prompt.media({ id });
+  if (media.deny !== undefined) throw new Error(media.deny);
+  if (media.unreadable !== undefined) throw new Error(media.unreadable);
+  if (media.next !== undefined) throw new Error("it is larger than 4 MiB");
+  const name = fileNameFor(media.mediaType, await $.clock.now(), index);
+  if (!name) throw new Error(`${media.mediaType} is not a supported type`);
+  const path = `${attachmentsDir(home)}/${name}`;
+  await $.fs.write(path, { base64: media.base64 });
+  return path;
+};
+
+const saveAttachments = async ($: EngineInterface, attachments: readonly PromptSubmitAttachment[]) => {
+  const saved: string[] = [];
+  const failed: string[] = [];
+  for (const [index, attachment] of attachments.entries()) {
+    if (attachment.type === "audio") continue;
+    try {
+      saved.push(await saveAttachment($, attachment.id, index));
+    } catch (error) {
+      failed.push(`attachment ${index + 1}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  for (const line of contextFor([], failed)) $.ui.toast(line);
+  if (saved.length > 0) await sweep($);
+  return contextFor(saved, failed);
+};
+
 export const register: Register = (on, options) => {
   const display = options.display ?? "panel";
   const asReply = display === "reply";
@@ -133,6 +177,7 @@ export const register: Register = (on, options) => {
   });
 
   on("session.start", async ($, e, next) => {
+    await sweep($);
     if (display !== "panel") return next(e);
     await $.command.register({ name: "reports", description: "Show worker reports waiting for you" });
     const stored = await $.store.get("queue");
@@ -187,13 +232,15 @@ export const register: Register = (on, options) => {
     );
   });
 
-  on("prompt.submit", ($, e, next) => {
-    if (TYPED.has(e.origin.kind)) {
-      isUserWaiting = true;
-      typed.push(e.text.trim());
-      if (typed.length > TYPED_KEPT) typed.shift();
-    }
-    return next(e);
+  on("prompt.submit", async ($, e, next) => {
+    if (!TYPED.has(e.origin.kind)) return next(e);
+    isUserWaiting = true;
+    typed.push(e.text.trim());
+    if (typed.length > TYPED_KEPT) typed.shift();
+    if (!e.attachments) return next(e);
+    const added = await saveAttachments($, e.attachments);
+    if (added.length === 0) return next(e);
+    return next({ ...e, context: [...(e.context ?? []), ...added] });
   });
 
   on("tool.call", { tool: "mcp__relay__start" }, async ($, e, next) => {
@@ -207,7 +254,10 @@ export const register: Register = (on, options) => {
   on("tool.call", { tool: "SendMessage" }, async ($, e, next) => {
     if (!e.message) return next(e);
     const to = String(e.to);
-    if (isTyped(typed, to, e.message)) return next(e);
+    const own = e.message.includes("Attached file: ")
+      ? withoutAttachmentLines(e.message, attachmentsDir((await $.env.get("HOME")) ?? ""))
+      : e.message;
+    if (isTyped(typed, to, own)) return next(e);
     if (HIDDEN.test(to) || HIDDEN.test(e.message)) return { deny: SEND_HAS_HIDDEN };
     const question = `Send ${to} this message, which is not exactly what you typed?: "${e.message}"\n\nSend it?`;
     if (!(await confirmed($, question, "Send"))) return { deny: SEND_NOT_CONFIRMED };
