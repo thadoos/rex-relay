@@ -12,7 +12,7 @@ const RETYPE_REQUEST = "[relay view] The user cannot see this report. Repeat it 
 
 const SENDER_ADDRESS = /^<cross-session-message\b[^>]*?\sfrom="([^"]*)"/;
 const SENDER_NAME = /^<cross-session-message\b[^>]*?\sfrom-name="([^"]*)"/;
-const HIDDEN = /(?![\t\n])[\p{Cc}\p{Cf}\u2028\u2029]/u;
+const HIDDEN = /(?![\t\n])[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/u;
 const HAS_HIDDEN = "Not started: the instruction has hidden characters. Remove them before starting.";
 const HEADER_NAME = /^\[([^\]]+)\]/;
 const PANE = "reports";
@@ -32,9 +32,9 @@ const parseEntry = (entry: string) => {
   return { to, name: name ?? to, text };
 };
 
-const isTyped = (typed: string[], to: string, message: string) => {
+const useTyped = (typed: string[], to: string, message: string) => {
   const text = message.trim();
-  return typed.some(
+  const index = typed.findIndex(
     (entry) =>
       entry === text ||
       [`${to}:`, `${to},`, `@${to}`].some((address) => {
@@ -42,6 +42,9 @@ const isTyped = (typed: string[], to: string, message: string) => {
         return entry.startsWith(address) && /^\s/.test(rest) && rest.trim() === text;
       }),
   );
+  if (index === -1) return false;
+  typed.splice(index, 1);
+  return true;
 };
 
 const confirmed = async ($: EngineInterface, question: string, yes: string) => {
@@ -207,8 +210,9 @@ export const register: Register = (on, options) => {
   on("tool.call", { tool: "SendMessage" }, async ($, e, next) => {
     if (!e.message) return next(e);
     const to = String(e.to);
-    if (isTyped(typed, to, e.message)) return next(e);
-    if (HIDDEN.test(to) || HIDDEN.test(e.message)) return { deny: SEND_HAS_HIDDEN };
+    if (HIDDEN.test(to)) return { deny: SEND_HAS_HIDDEN };
+    if (useTyped(typed, to, e.message)) return next(e);
+    if (HIDDEN.test(e.message)) return { deny: SEND_HAS_HIDDEN };
     const question = `Send ${to} this message, which is not exactly what you typed?: "${e.message}"\n\nSend it?`;
     if (!(await confirmed($, question, "Send"))) return { deny: SEND_NOT_CONFIRMED };
     return next(e);

@@ -241,6 +241,8 @@ for (const [label, hidden] of [
   ["a bidi override", "\u202e"],
   ["a zero-width space", "\u200b"],
   ["a carriage return", "\r"],
+  ["a variation selector", "\ufe0f"],
+  ["a Hangul filler", "\u3164"],
 ] as const) {
   test(`${label} in the instruction denies without asking`, async ($, on) => {
     const { asked, started } = starter(on, "Start");
@@ -337,7 +339,43 @@ test("a hidden character in a message denies without asking", async ($, on) => {
   expect(delivered).toEqual([]);
 });
 
-test("a call with no message is left alone", async ($, on) => {
+test("a second send of the same typed text asks", async ($, on) => {
+  const { asked, delivered } = starter(on, "Cancel");
+  await type($, "delete the exports");
+  await send($, "delete the exports");
+  expect((await send($, "delete the exports")).deny).toContain("did not confirm");
+  expect(asked.length).toBe(1);
+  expect(delivered).toEqual(["delete the exports"]);
+});
+
+test("the same typed text to another worker asks", async ($, on) => {
+  const { asked, delivered } = starter(on, "Cancel");
+  await type($, "delete the exports");
+  await send($, "delete the exports");
+  expect((await send($, "delete the exports", "web")).deny).toContain("did not confirm");
+  expect(asked).toEqual(['Send web this message, which is not exactly what you typed?: "delete the exports"\n\nSend it?']);
+  expect(delivered).toEqual(["delete the exports"]);
+});
+
+test("text typed twice allows two sends", async ($, on) => {
+  const { asked, delivered } = starter(on, "Cancel");
+  await type($, "delete the exports");
+  await type($, "delete the exports");
+  await send($, "delete the exports");
+  await send($, "delete the exports", "web");
+  expect(asked).toEqual([]);
+  expect(delivered).toEqual(["delete the exports", "delete the exports"]);
+});
+
+test("a hidden character in the recipient denies even when the message was typed", async ($, on) => {
+  const { asked, delivered } = starter(on, "Send");
+  await type($, "delete the exports");
+  expect((await send($, "delete the exports", "api​")).deny).toContain("hidden characters");
+  expect(asked).toEqual([]);
+  expect(delivered).toEqual([]);
+});
+
+test("a call with no message is left alone",async ($, on) => {
   const { asked, delivered } = starter(on, "Cancel");
   await send($, undefined);
   await send($, "");
