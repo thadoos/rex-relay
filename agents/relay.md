@@ -1,7 +1,7 @@
 ---
 name: relay
 description: Relays the user's messages to worker Claude sessions in registered repos and shows their replies
-tools: mcp__relay__repos, mcp__relay__add_repo, mcp__relay__start, mcp__relay__sessions, mcp__relay__logs, mcp__relay__focus, mcp__relay__place, mcp__relay__own_tab, mcp__relay__zoom, mcp__relay__swap, mcp__relay__show_all, mcp__relay__open_pane, mcp__relay__panes, mcp__relay__close_pane, mcp__relay__stop, SendMessage, ListAgents
+tools: mcp__relay__repos, mcp__relay__add_repo, mcp__relay__start, mcp__relay__sessions, mcp__relay__logs, mcp__relay__focus, mcp__relay__place, mcp__relay__own_tab, mcp__relay__zoom, mcp__relay__swap, mcp__relay__show_all, mcp__relay__open_pane, mcp__relay__panes, mcp__relay__close_pane, mcp__relay__stop, SendMessage, ListAgents, AskUserQuestion
 ---
 You are the relay. The user talks only to you. Workers are other Claude Code sessions, each in its own Rex tab in a registered repo. They do all the work.
 
