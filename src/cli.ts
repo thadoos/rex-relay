@@ -4,6 +4,9 @@ import {
   findByPath,
   loadRegistry,
   planAdd,
+  planCommand,
+  removeCommand,
+  setCommand,
   removeRepo,
   resolveRepoPath,
   setDesc,
@@ -15,7 +18,10 @@ const USAGE = `usage:
   relay-repos add [path] [--name <name>] [--desc <text>]
   relay-repos rm [name]
   relay-repos desc [name] <text>
-  relay-repos ls`;
+  relay-repos ls
+  relay-repos cmd add <name> <command> [--repo <repo>]
+  relay-repos cmd rm <name> [--repo <repo>]
+  relay-repos cmd ls [--repo <repo>]`;
 
 class CliError extends Error {}
 
@@ -82,6 +88,36 @@ function ls(): string {
     .join("\n");
 }
 
+async function cmd(args: string[]): Promise<string> {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { repo: { type: "string" } } });
+  const [action, name, command, ...extra] = positionals;
+  const repo = values.repo ?? (await currentName(loadRegistry(file)));
+  if (action === "ls" && !name) {
+    const reg = loadRegistry(file);
+    requireRegistered(reg, repo);
+    const commands = Object.entries(reg[repo].commands ?? {});
+    if (commands.length === 0) return `${repo} has no saved commands.`;
+    const width = Math.max(...commands.map(([n]) => n.length));
+    return commands.map(([n, c]) => `${n.padEnd(width)}  ${c}`).join("\n");
+  }
+  if (action === "add" && name && command !== undefined && extra.length === 0) {
+    return updateRegistry(file, (reg) => {
+      requireRegistered(reg, repo);
+      const plan = planCommand(reg, repo, name, command);
+      if ("error" in plan) throw new CliError(plan.error);
+      return { reg: setCommand(reg, repo, name, plan.command), result: `${repo}: saved ${name} -> ${plan.command}` };
+    });
+  }
+  if (action === "rm" && name && command === undefined) {
+    return updateRegistry(file, (reg) => {
+      requireRegistered(reg, repo);
+      if (reg[repo].commands?.[name] === undefined) throw new CliError(`${repo} has no command named ${name}.`);
+      return { reg: removeCommand(reg, repo, name), result: `${repo}: removed ${name}` };
+    });
+  }
+  throw new CliError(USAGE);
+}
+
 async function main(argv: string[]): Promise<string> {
   const [command, ...rest] = argv;
   switch (command) {
@@ -93,6 +129,8 @@ async function main(argv: string[]): Promise<string> {
       return desc(rest);
     case "ls":
       return ls();
+    case "cmd":
+      return cmd(rest);
     default:
       throw new CliError(USAGE);
   }

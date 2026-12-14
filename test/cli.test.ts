@@ -69,3 +69,22 @@ test("an unknown command exits 1 with usage", () => {
   assert.equal(r.code, 1);
   assert.match(r.out, /usage/i);
 });
+
+test("cmd add, ls and rm manage the current repo's saved commands", () => {
+  const { home, repo } = setup();
+  cli(home, repo, "add", "--name", "api");
+  const added = cli(home, join(repo, "sub"), "cmd", "add", "dev", "npm run dev");
+  assert.equal(added.code, 0, added.out);
+  assert.deepEqual(loadRegistry(join(home, "repos.json")).api.commands, { dev: "npm run dev" });
+  assert.match(cli(home, repo, "cmd", "ls").out, /dev\s+npm run dev/);
+  assert.equal(cli(home, repo, "cmd", "rm", "dev").code, 0);
+  assert.deepEqual(loadRegistry(join(home, "repos.json")).api.commands, {});
+});
+
+test("cmd add --repo targets another registered repo", () => {
+  const { home, repo } = setup();
+  cli(home, repo, "add", "--name", "api");
+  const r = cli(home, tmpdir(), "cmd", "add", "test", "npm test", "--repo", "api");
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(loadRegistry(join(home, "repos.json")).api.commands, { test: "npm test" });
+});

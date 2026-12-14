@@ -14,6 +14,9 @@ import {
   saveRegistry,
   setDesc,
   updateRegistry,
+  planCommand,
+  setCommand,
+  removeCommand,
   type Registry,
 } from "../src/registry.ts";
 
@@ -129,4 +132,27 @@ test("planAdd refuses paths with control or invisible formatting characters", ()
 test("descriptions lose invisible formatting characters", () => {
   const r = planAdd({}, { path: "/a/x", desc: "a‮b​c" });
   assert.ok(!("error" in r) && r.repo.desc === "a b c");
+});
+
+test("planCommand accepts a named command for a registered repo", () => {
+  const reg: Registry = { api: { path: "/a" } };
+  assert.deepEqual(planCommand(reg, "api", "dev", "npm run dev"), { command: "npm run dev" });
+});
+
+test("planCommand refuses bad names, empty or hidden-character commands, and unknown repos", () => {
+  const reg: Registry = { api: { path: "/a", commands: { dev: "npm run dev" } } };
+  assert.ok("error" in planCommand(reg, "api", "a b", "x"));
+  assert.ok("error" in planCommand(reg, "api", "t", "   "));
+  assert.ok("error" in planCommand(reg, "api", "t", "echo a\nrm -rf /"));
+  assert.ok("error" in planCommand(reg, "api", "t", "echo ‮b"));
+  assert.ok("error" in planCommand(reg, "nope", "t", "x"));
+  const taken = planCommand(reg, "api", "dev", "npm start");
+  assert.ok("error" in taken && taken.error.includes("npm run dev"));
+});
+
+test("setCommand and removeCommand update one repo's commands", () => {
+  const reg: Registry = { api: { path: "/a" } };
+  const added = setCommand(reg, "api", "dev", "npm run dev");
+  assert.deepEqual(added.api.commands, { dev: "npm run dev" });
+  assert.deepEqual(removeCommand(added, "api", "dev").api.commands, {});
 });

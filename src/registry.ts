@@ -3,14 +3,14 @@ import { basename } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-export type Repo = { path: string; desc?: string };
+export type Repo = { path: string; desc?: string; commands?: Record<string, string> };
 export type Registry = Record<string, Repo>;
 export type AddRequest = { path: string; name?: string; desc?: string };
 
 export const NAME_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
 export const MAX_DESC_LENGTH = 200;
 const LOCK_STALE_MS = 30_000;
-const HIDDEN_CHARS = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
+export const HIDDEN_CHARS = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
 
 const run = promisify(execFile);
 
@@ -111,4 +111,35 @@ export function removeRepo(reg: Registry, name: string): Registry {
 
 export function setDesc(reg: Registry, name: string, desc: string): Registry {
   return { ...reg, [name]: { ...reg[name], desc: cleanDesc(desc) } };
+}
+
+export function planCommand(
+  reg: Registry,
+  repo: string,
+  name: string,
+  command: string,
+): { command: string } | { error: string } {
+  if (!reg[repo]) return { error: `No repo named ${repo}.` };
+  if (!NAME_PATTERN.test(name)) {
+    return { error: `"${name}" is not a valid command name. Use letters, digits, _ and -, not starting with -.` };
+  }
+  const trimmed = command.trim();
+  if (!trimmed) return { error: "The command is empty." };
+  if (HIDDEN_CHARS.test(trimmed)) {
+    return { error: "The command contains line breaks or invisible characters. Use a single line." };
+  }
+  const existing = reg[repo].commands?.[name];
+  if (existing !== undefined && existing !== trimmed) {
+    return { error: `${repo} already has a command named ${name}: ${existing}. Remove it first or pick another name.` };
+  }
+  return { command: trimmed };
+}
+
+export function setCommand(reg: Registry, repo: string, name: string, command: string): Registry {
+  return { ...reg, [repo]: { ...reg[repo], commands: { ...reg[repo].commands, [name]: command } } };
+}
+
+export function removeCommand(reg: Registry, repo: string, name: string): Registry {
+  const { [name]: _removed, ...rest } = reg[repo].commands ?? {};
+  return { ...reg, [repo]: { ...reg[repo], commands: rest } };
 }
