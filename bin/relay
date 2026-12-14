@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname "$(realpath "$0")")/lib.sh"
+
+claude_bin="${RELAY_CLAUDE:-claude}"
+
+existing=$("$claude_bin" agents --json | "$relay_node" -e '
+  const rows = JSON.parse(require("fs").readFileSync(0, "utf8"));
+  const me = rows.find((r) => r.name === "me");
+  if (me) process.stdout.write(String(me.pid));
+')
+if [ -n "$existing" ]; then
+  echo "relay: a session named me is already running (pid $existing). Close it first." >&2
+  exit 1
+fi
+
+"$relay_node" -e '
+  const [file, node, main] = process.argv.slice(1);
+  const config = { mcpServers: { relay: { command: node, args: [main] } } };
+  require("fs").writeFileSync(file, JSON.stringify(config, null, 2) + "\n");
+' "$relay_root/mcp.json" "$relay_node" "$relay_root/src/main.ts"
+
+cd "${RELAY_CWD:-$relay_root}"
+exec "$claude_bin" --agent relay --name me --no-chrome \
+  --mcp-config "$relay_root/mcp.json" --strict-mcp-config \
+  "$@"

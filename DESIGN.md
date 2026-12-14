@@ -89,6 +89,8 @@ All under `~/.claude/relay/` unless noted.
 - **Relay restart.** Workers survive the relay. On startup the server reconciles `workers.json` against live Rex tabs: entries with a live tab are adopted, the rest dropped. Workers address `me` by name, so a restarted relay receives their replies. Closing the relay never closes workers.
 - **Outside Rex.** If the relay is started outside Rex (no `REX_BLOCK`), worker tabs open in a Rex session labeled `relay`, created if missing.
 - **Workers start with `--no-chrome`.** Otherwise a Chrome consent dialog blocks each new worker (seen in the spike).
+- **Relay folder.** The launcher runs the relay from `~/.claude/relay` (override with `RELAY_CWD`), so its trust prompt is answered once and no project CLAUDE.md loads into it.
+- **Tool limits.** Verified in e2e: `tools:` in the agent plus `--strict-mcp-config` leaves the relay with only its eight tools; no extra `--tools`/`--disallowedTools` flags needed.
 - **Version.** Installed Claude Code is now 2.1.346; flags are verified on the installed version.
 
 ## Left to the builder
