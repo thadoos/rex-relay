@@ -110,6 +110,7 @@ const advance = async ($: EngineInterface, reply: { draft: string; isSending: bo
 export const register: Register = (on, options) => {
   const display = options.display ?? "panel";
   const asReply = display === "reply";
+  const isBypassed = options.confirm === "never";
   const pending: string[] = [];
   let isReportTurn = false;
   let isUserWaiting = false;
@@ -200,6 +201,7 @@ export const register: Register = (on, options) => {
   });
 
   on("tool.call", { tool: "mcp__relay__start" }, async ($, e, next) => {
+    if (isBypassed) return next(e);
     if ([e.repo, e.instruction, e.model, e.effort].some((value) => HIDDEN.test(String(value ?? "")))) return { deny: HAS_HIDDEN };
     const settings = [e.model && `\nModel: ${e.model}`, e.effort && `\nEffort: ${e.effort}`].filter(Boolean).join("");
     const question = `Start a worker in ${e.repo} with this instruction: "${e.instruction}"${settings}\n\nStart it?`;
@@ -208,7 +210,7 @@ export const register: Register = (on, options) => {
   }).catch(($, e, next) => (next.called ? next(e) : { deny: NOT_CONFIRMED }));
 
   on("tool.call", { tool: "SendMessage" }, async ($, e, next) => {
-    if (!e.message) return next(e);
+    if (isBypassed || !e.message) return next(e);
     const to = String(e.to);
     if (HIDDEN.test(to)) return { deny: SEND_HAS_HIDDEN };
     if (useTyped(typed, to, e.message)) return next(e);

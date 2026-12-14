@@ -382,3 +382,10 @@ test("a call with no message is left alone",async ($, on) => {
   expect(asked).toEqual([]);
   expect(delivered).toEqual(["", ""]);
 });
+
+test("with confirmation off, a start runs without asking", { options: { confirm: "never" } }, async ($, on) => {
+  const { asked, started } = starter(on, "Cancel");
+  await start($, "fix it");
+  expect(asked).toEqual([]);
+  expect(started.length).toBe(1);
+});

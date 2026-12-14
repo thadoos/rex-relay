@@ -10,6 +10,13 @@
       "description": "panel: reports queue in a side panel with a reply field and a Continue button, and never reach the relay model. reply: each report becomes the relay's own reply, word for word, without a model call. row: the report is drawn in full where it arrives and the relay model takes a short turn. retype: the relay model repeats the report, a fallback that can lose detail.",
       "options": ["panel", "reply", "row", "retype"],
       "default": "panel"
+    },
+    "confirm": {
+      "type": "string",
+      "title": "Confirm worker actions",
+      "description": "always: ask before starting a worker, and before sending one anything that is not exactly what you typed. never: no checks or pop-ups, so a misled relay could start or message workers on its own.",
+      "options": ["always", "never"],
+      "default": "always"
     }
   }
 }
