@@ -2,10 +2,25 @@ import { expect, mock, test } from "claude-code/testing";
 
 type Sent = { to: string; text: string };
 
-const world = (on: any, replies: string[] = [], options: { isDelivered?: boolean } = {}) => {
+const DIR = "/home/u/.claude/relay-reports/me/api";
+
+const world = (on: any, replies: string[] = [], options: { isDelivered?: boolean; verdicts?: string[] } = {}) => {
   const sent: Sent[] = [];
+  const files = new Map<string, string>();
+  const labelled: string[] = [];
+  mock.clock(on, { now: 1000 });
+  on("fs.write", (_: unknown, e: { path: string; text: string }) => {
+    files.set(e.path, e.text);
+    return { value: undefined };
+  });
+  on("fs.read", (_: unknown, e: { path: string }) => ({ value: files.get(e.path) }));
+  on("fs.list", (_: unknown, e: { path: string }) => ({
+    value: [...files.keys()].filter((path) => path.startsWith(`${e.path}/`)).map((path) => ({ name: path.slice(e.path.length + 1), kind: "file", size: 1, mtimeMs: 0, isLink: false })),
+  }));
+  const reports = () => [...files.keys()].filter((path) => !path.endsWith("status.json")).sort().map((path) => JSON.parse(files.get(path)!));
+  const status = () => JSON.parse(files.get(`${DIR}/status.json`) ?? "null");
   const asked: string[] = [];
-  mock.env(on, { RELAY_NAME: "me", RELAY_WORKER: "api" });
+  mock.env(on, { RELAY_NAME: "me", RELAY_WORKER: "api", HOME: "/home/u" });
   mock.store(on);
   on("session.id", () => ({ value: "s1" }));
   on("session.messages", () => ({ value: [{ role: "assistant", text: "API Error: overloaded", toolUses: [] }] }));
@@ -14,9 +29,10 @@ const world = (on: any, replies: string[] = [], options: { isDelivered?: boolean
     sent.push(e);
     return options.isDelivered === false && sent.length === 1 ? { isDelivered: false, reason: "gone" } : { isDelivered: true };
   });
-  on("model.complete", (_: unknown, e: { prompt: string }) => {
-    asked.push(e.prompt);
-    const text = replies.shift();
+  on("model.complete", (_: unknown, e: { prompt: string; system?: string }) => {
+    const isLabel = String(e.system).includes("status board");
+    (isLabel ? labelled : asked).push(e.prompt);
+    const text = isLabel ? options.verdicts?.shift() : replies.shift();
     return { value: text === undefined ? { isAnswered: false, reason: "empty-reply" } : { isAnswered: true, text } };
   });
   on("turn.start", (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }));
@@ -28,7 +44,8 @@ const world = (on: any, replies: string[] = [], options: { isDelivered?: boolean
   on("session.receive", (_: unknown, e: { text: string }) => ({ text: e.text }));
   on("session.state", (_: unknown, e: { status: string }) => ({ status: e.status }));
   on("classic.PermissionRequest", () => ({}));
-  return { sent, asked };
+  on("session.end", () => ({}));
+  return { sent, asked, labelled, files, reports, status };
 };
 
 const step = async ($: any, index: number) => {
@@ -133,4 +150,53 @@ test("the model cannot message the relay a second copy, by name or address", asy
   }
   await $.session.send({ to: "other", text: "done", origin: { kind: "model" } });
   expect(sent.map((s) => s.to)).toEqual(["other"]);
+});
+
+const verdict = (state: string, summary: string, resolved: string[] = []) => JSON.stringify({ state, summary, resolved });
+
+test("a reply is stored with the label and the status follows the turn", async ($, on) => {
+  const { reports, status } = world(on, [], { verdicts: [verdict("needs-you", "retry POSTs too?")] });
+  await $.turn.start({ text: "add retries", turnId: "t" });
+  expect(status()).toEqual({ working: true });
+  await complete($, "Should POSTs retry?");
+  expect(status()).toEqual({ working: false });
+  expect(reports()).toEqual([{ id: "000000000001000-0001", at: 1000, title: "add retries", body: "Should POSTs retry?", state: "needs-you", summary: "retry POSTs too?", resolved: false }]);
+});
+
+test("a garbled label means the reply needs the user and resolves nothing", async ($, on) => {
+  const { reports } = world(on, [], { verdicts: [verdict("needs-you", "which one?"), "no idea"] });
+  await complete($, "which one?");
+  await ask($, "the first");
+  await complete($, "ok then");
+  expect(reports().map((r: any) => [r.state, r.resolved])).toEqual([["needs-you", false], ["needs-you", false]]);
+});
+
+test("a question closes only after the user has said something", async ($, on) => {
+  const id = "000000000001000-0001";
+  const { reports, labelled } = world(on, [], { verdicts: [verdict("needs-you", "which?"), verdict("done", "a", [id]), verdict("done", "b", [id])] });
+  await complete($, "which one?");
+  await complete($, "still waiting");
+  expect(reports()[0].resolved).toBe(false);
+  await $.session.receive({ origin: { kind: "peer" }, text: fromRelay("the first") });
+  await complete($, "done");
+  expect(reports()[0].resolved).toBe(true);
+  expect(labelled.at(-1)).toContain("the first");
+});
+
+test("a failed turn is recorded without a model call and closed by the next good one", async ($, on) => {
+  const { reports, labelled } = world(on, [], { verdicts: [verdict("done", "fixed")] });
+  await complete($, "", "error");
+  expect(labelled.length).toBe(0);
+  expect(reports()[0].state).toBe("failed");
+  await complete($, "fixed");
+  expect(reports()[0].resolved).toBe(true);
+});
+
+test("a wait is recorded and resolved when the worker stops waiting", async ($, on) => {
+  const { reports } = world(on);
+  await $.classic.PermissionRequest({ tool_name: "Bash", tool_input: { command: "git push" } });
+  await $.session.state({ status: "waiting", waitingFor: "permission prompt" });
+  expect(reports()[0]).toMatchObject({ state: "waiting", summary: "approve Bash", resolved: false });
+  await $.session.state({ status: "busy" });
+  expect(reports()[0].resolved).toBe(true);
 });

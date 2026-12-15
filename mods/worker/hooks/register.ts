@@ -1,11 +1,15 @@
 import type { EngineInterface, Register } from "claude-code";
+import { CLASSIFY_RULES, classifyRequest, parseVerdict, shortSummary, type Verdict } from "./classify";
 import { TITLE_RULES, askDetail, formatReport, parseTitle, shortTitle, titleRequest, turnParts, unwrapPeer } from "./report";
+import { loadReports, newReportId, reportsDir, resolveReports, writeReport, writeStatus, type ReportState } from "./store";
 
 const TYPED = new Set(["composer", "bridge", "sdk"]);
 const BLOCKED = new Set(["permission prompt", "input needed", "sandbox request", "goal proposal", "worker request"]);
 
 type State = {
   prompts: string[];
+  said: string[];
+  sequence: number;
   blocks: string[];
   relayAddress?: string;
   ask?: { tool: string; input: unknown };
@@ -34,10 +38,64 @@ async function currentTitle($: EngineInterface, state: State): Promise<string | 
   return title;
 }
 
-async function deliver($: EngineInterface, state: State, parts: string[]) {
-  const who = await identity($);
-  if (!who) return;
-  const title = await currentTitle($, state);
+type Identity = { relay: string; worker: string };
+
+async function classify($: EngineInterface, dir: string, said: string[], reply: string): Promise<Verdict> {
+  const open = (await loadReports($, dir)).filter((report) => !report.resolved && report.state === "needs-you");
+  try {
+    const answered = await $.model.complete({ model: "haiku", system: CLASSIFY_RULES, prompt: classifyRequest(open, said, reply), maxTokens: 200, timeoutMs: 15000 });
+    const verdict = answered.isAnswered ? parseVerdict(answered.text, open.map((report) => report.id)) : null;
+    if (verdict) return { ...verdict, summary: verdict.summary || shortSummary(reply), resolved: said.length ? verdict.resolved : [] };
+  } catch (error) {
+    $.ui.log(`relay: the reply was not labelled: ${String(error)}`);
+  }
+  return { state: "needs-you", summary: shortSummary(reply), resolved: [] };
+}
+
+async function record($: EngineInterface, state: State, who: Identity, entry: { title?: string; parts: string[]; state: ReportState; summary: string }) {
+  const at = await $.clock.now();
+  state.sequence += 1;
+  await writeReport($, await reportsDir($, who.relay, who.worker), {
+    id: newReportId(at, state.sequence),
+    at,
+    title: entry.title ?? "",
+    body: entry.parts.filter((part) => part.trim() !== "").join("\n\n"),
+    state: entry.state,
+    summary: entry.summary,
+    resolved: false,
+  });
+}
+
+async function safely($: EngineInterface, action: () => Promise<unknown>) {
+  try {
+    await action();
+  } catch (error) {
+    $.ui.log(`relay: the report files were not updated: ${String(error)}`);
+  }
+}
+
+async function recordTurn($: EngineInterface, state: State, who: Identity, title: string | undefined, reason: string, answer: string, parts: string[]) {
+  const said = state.said.splice(0);
+  const dir = await reportsDir($, who.relay, who.worker);
+  if (reason === "error" || reason === "refusal") {
+    await record($, state, who, { title, parts, state: "failed", summary: reason === "error" ? "API error" : "the model refused" });
+    return;
+  }
+  await resolveReports($, dir, (report) => report.state === "failed" || report.state === "waiting");
+  if (reason === "aborted") {
+    await record($, state, who, { title, parts, state: "done", summary: "interrupted" });
+    return;
+  }
+  if (answer.trim() === "" && !said.length) {
+    await record($, state, who, { title, parts, state: "done", summary: "no reply" });
+    return;
+  }
+  const verdict = await classify($, dir, said, parts.join("\n\n"));
+  await resolveReports($, dir, (report) => verdict.resolved.includes(report.id));
+  await record($, state, who, { title, parts, state: verdict.state, summary: verdict.summary });
+}
+
+async function deliver($: EngineInterface, who: Identity, title: string | undefined, parts: string[]) {
   let failure: string;
   try {
     const sent = await $.session.send({ to: who.relay, text: formatReport(who.worker, title, parts) });
@@ -60,10 +118,13 @@ async function errorText($: EngineInterface): Promise<string | undefined> {
 }
 
 export const register: Register = (on) => {
-  const state: State = { prompts: [], blocks: [], waiting: false };
+  const state: State = { prompts: [], said: [], sequence: 0, blocks: [], waiting: false };
 
   on("prompt.submit", ($, e, next) => {
-    if (TYPED.has(e.origin.kind) && !e.command && !e.text.startsWith("/")) state.prompts.push(e.text);
+    if (TYPED.has(e.origin.kind) && !e.command && !e.text.startsWith("/")) {
+      state.prompts.push(e.text);
+      state.said.push(e.text);
+    }
     return next(e);
   });
 
@@ -73,6 +134,7 @@ export const register: Register = (on) => {
       if (message.name === (await $.env.get("RELAY_NAME"))) {
         state.relayAddress = message.from;
         state.prompts.push(message.body);
+        state.said.push(message.body);
       }
     }
     return next(e);
@@ -84,6 +146,8 @@ export const register: Register = (on) => {
       const isFirstTask = state.prompts.length === 0 && (await $.store.get(`title:${await $.session.id()}`)) === undefined;
       const { body } = unwrapPeer(e.text);
       if (isFirstTask && body.trim() !== "" && !body.startsWith("<")) state.prompts.push(body);
+      const who = await identity($);
+      if (who) await safely($, async () => writeStatus($, await reportsDir($, who.relay, who.worker), true));
     }
     return next(e);
   });
@@ -103,7 +167,11 @@ export const register: Register = (on) => {
       e.reason === "error" ? await errorText($)
       : e.reason === "refusal" ? [e.refusal.category, e.refusal.explanation].filter(Boolean).join(": ")
       : undefined;
-    await deliver($, state, turnParts(who.worker, { reason: e.reason, answer: e.answer, detail }, state.blocks.splice(0)));
+    const parts = turnParts(who.worker, { reason: e.reason, answer: e.answer, detail }, state.blocks.splice(0));
+    const title = await currentTitle($, state);
+    await safely($, () => recordTurn($, state, who, title, e.reason, e.answer, parts));
+    await safely($, async () => writeStatus($, await reportsDir($, who.relay, who.worker), false));
+    await deliver($, who, title, parts);
     return result;
   });
 
@@ -115,13 +183,27 @@ export const register: Register = (on) => {
   on("session.state", async ($, e, next) => {
     const isBlocked = e.status === "waiting" && BLOCKED.has(e.waitingFor ?? "");
     const isNew = isBlocked && !state.waiting;
+    const isOver = !isBlocked && state.waiting;
     state.waiting = isBlocked;
-    const who = isNew ? await identity($) : null;
-    if (who) {
+    const who = isNew || isOver ? await identity($) : null;
+    if (who && isNew) {
       const detail = state.ask ? askDetail(state.ask.tool, state.ask.input) : "";
-      await deliver($, state, [`_Waiting for you (${e.waitingFor}). Answer it in tab ${who.worker}._`, detail]);
+      const parts = [`_Waiting for you (${e.waitingFor}). Answer it in tab ${who.worker}._`, detail];
+      const title = await currentTitle($, state);
+      const summary = state.ask ? `approve ${state.ask.tool}` : String(e.waitingFor);
+      await safely($, () => record($, state, who, { title, parts, state: "waiting", summary }));
+      await deliver($, who, title, parts);
+    }
+    if (who && isOver) {
+      await safely($, async () => resolveReports($, await reportsDir($, who.relay, who.worker), (report) => report.state === "waiting"));
     }
     if (!isBlocked) state.ask = undefined;
+    return next(e);
+  });
+
+  on("session.end", async ($, e, next) => {
+    const who = await identity($);
+    if (who) await safely($, async () => writeStatus($, await reportsDir($, who.relay, who.worker), false));
     return next(e);
   });
 
