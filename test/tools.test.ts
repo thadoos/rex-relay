@@ -183,6 +183,7 @@ test("start opens a tab running claude with the instruction verbatim as the last
   const [w] = [...windows.values()];
   assert.deepEqual(w.argv.slice(0, 4), ["claude", "--no-chrome", "--name", "api"]);
   assert.deepEqual(w.argv.slice(-4), ["--append-system-prompt", REPORT_RULE, "--", instruction]);
+  assert.ok(REPORT_RULE.includes("The relay only forwards messages. It has no tools, no workers and cannot run commands, edit code, use git or approve anything, so there is nobody to hand work to: do all the work yourself, including git when asked."));
   const settings = JSON.parse(w.argv[w.argv.indexOf("--settings") + 1]);
   assert.deepEqual(settings, { env: { RELAY_NAME: "me", RELAY_WORKER: "api" } });
   assert.equal(w.argv[w.argv.indexOf("--plugin-dir") + 1], WORKER_MOD);

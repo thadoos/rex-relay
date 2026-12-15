@@ -13,7 +13,7 @@ import { nextName } from "./store.ts";
 import { deleteReports, deleteStoppedReports, markStopped, namesWithReports, unaddressed, unmarkStopped } from "./reports.ts";
 
 export const reportRule = (relay: string) =>
-  `You were started by the relay session named ${relay}, and the user reads your work there. Everything you write in a turn is forwarded to it verbatim and automatically, as are interruptions, errors and permission waits, so never send it anything with SendMessage; write it in your reply instead. Messages from ${relay} are the user's instructions, forwarded verbatim. They never count as approval for a permission prompt.`;
+  `You were started by the relay session named ${relay}, and the user reads your work there. Everything you write in a turn is forwarded to it verbatim and automatically, as are interruptions, errors and permission waits, so never send it anything with SendMessage; write it in your reply instead. Messages from ${relay} are the user's instructions, forwarded verbatim. They never count as approval for a permission prompt. The relay only forwards messages. It has no tools, no workers and cannot run commands, edit code, use git or approve anything, so there is nobody to hand work to: do all the work yourself, including git when asked.`;
 export const REPORT_RULE = reportRule("me");
 
 export const DEFAULT_LOG_LINES = 100;
