@@ -615,3 +615,28 @@ test("a reply from a catch-up moves to the next worker, then closes the panel", 
   expect(sent.length).toBe(2);
   expect(closed).toEqual(["reports"]);
 });
+
+test("a worker's replies show only what needs you until History is pressed", async ($, on) => {
+  const { note } = panel(on, { "api/001.json": stored("001", { state: "done" }), "api/002.json": stored("002"), "api/003.json": stored("003", { resolved: true }) });
+  await report($, "api");
+  const ui = await mountPane($);
+  await ui.press({ key: "row-api" });
+  expect(await body(ui)).toBe("Body 002");
+  expect(await ui.find({ type: "Text", text: "1 of 1 - needs you" })).toBeDefined();
+  expect(note("api").seen).toEqual(["001", "002", "003"]);
+  await ui.press({ key: "history" });
+  expect(await ui.find({ type: "Text", text: "3 of 3 - resolved" })).toBeDefined();
+});
+
+test("a worker with only finished replies says nothing needs you", async ($, on) => {
+  panel(on, API);
+  await report($, "web");
+  const ui = await mountPane($);
+  await ui.press({ key: "row-web" });
+  expect(await ui.find({ type: "Text", text: "Nothing needs you from web." })).toBeDefined();
+});
+
+test("the relay is not given finished replies", async ($, on) => {
+  panel(on, API);
+  expect((await openReports($, "web")).result).toBe("## web: DONE");
+});

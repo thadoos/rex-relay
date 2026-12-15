@@ -4,7 +4,7 @@ export type Note = { address: string; seen: string[] };
 export type Worker = Note & { name: string; working: boolean; reports: Report[] };
 export type Status = "needs-you" | "failed" | "working" | "done" | "quiet";
 export type Row = { name: string; status: Status; summary: string };
-export type View = { screen: "board" | "worker" | "catchup"; worker: string; report: string; section: number; showAll: boolean };
+export type View = { screen: "board" | "worker" | "catchup"; worker: string; report: string; section: number; showAll: boolean; history: boolean };
 export type CatchUp = { at: number; sections: { worker: string; text: string }[] };
 
 declare module "claude-code" {

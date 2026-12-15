@@ -10,11 +10,12 @@ export type OpenQuestion = { id: string; summary: string; body: string };
 
 export const CLASSIFY_RULES = [
   "You label a coding session's latest reply for a status board.",
-  "You get the open questions from earlier replies, what the user has said since, and the latest reply.",
+  "You get the open questions from earlier replies, what the user has said since those questions were asked, and the latest reply.",
   'Answer with only JSON: {"state":"needs-you"|"done","summary":"...","resolved":["id"]}.',
-  "state is needs-you if the reply asks the user anything, offers a choice, awaits approval or is blocked on them. It is done only when nothing is expected from the user. When unsure, needs-you.",
+  "state is needs-you only if the reply cannot be finished without the user: it asks them a direct question, asks them to choose or approve something, or asks them to do a specific step that the session is waiting on.",
+  'state is done for everything else, including reports, explanations, instructions, finished work, progress notes, and optional offers such as "tell me if something looks off", "paste me what you see" or "I can also do X".',
   `summary says what the reply is about, or what is asked, in at most ${SUMMARY_WORDS} words.`,
-  "resolved lists the ids of open questions that the user's words answered or made irrelevant. Leave out any the user did not address. When unsure, leave it out.",
+  "resolved lists the ids of open questions that no longer need the user. A question is resolved when the user's words answer it, approve or decline it, tell the session to do what it proposed, or move on to a different request after it. It is also resolved when the latest reply asks the same thing again. It stays open when the user has said nothing, or only asked for a clarification about it.",
 ].join(" ");
 
 export const shortSummary = (text: string) => shortTitle(text).split(" ").slice(0, SUMMARY_WORDS).join(" ");

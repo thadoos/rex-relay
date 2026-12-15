@@ -56,10 +56,10 @@ export const boardRows = (workers: Worker[]) =>
 export const expired = (worker: Worker, now: number) =>
   worker.reports.filter((report) => !isOpen(report) && (report.resolved || worker.seen.includes(report.id)) && now - report.at > WEEK);
 
-export const startingReport = (worker: Worker) => worker.reports.find(isOpen) ?? pendingReports(worker)[0] ?? worker.reports.at(-1);
+export const listedReports = (worker: Worker, history: boolean) => (history ? worker.reports : worker.reports.filter(isOpen));
 
 export function describeWorker(worker: Worker): string {
   const head = `## ${worker.name}: ${STATUS_LOOK[boardRow(worker).status].label}${worker.working ? " (working)" : ""}`;
-  const reports = pendingReports(worker).map((report) => `### ${report.state}: ${report.summary}\n${report.body}`);
+  const reports = worker.reports.filter(isOpen).map((report) => `### ${report.state}: ${report.summary}\n${report.body}`);
   return [head, ...reports].join("\n\n");
 }

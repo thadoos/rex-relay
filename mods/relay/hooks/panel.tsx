@@ -1,16 +1,17 @@
 import type { ElementTable } from "claude-code";
 import type { CatchUp, Status, View, Worker } from "../types";
-import { boardRows, isOpen, startingReport, STATUS_LOOK } from "./reports";
+import { boardRows, listedReports, STATUS_LOOK } from "./reports";
 
 export type { CatchUp, View } from "../types";
 
-export const HOME_VIEW: View = { screen: "board", worker: "", report: "", section: 0, showAll: false };
+export const HOME_VIEW: View = { screen: "board", worker: "", report: "", section: 0, showAll: false, history: false };
 
 export type Actions = {
   openWorker(name: string): unknown;
   page(step: number): unknown;
   back(): unknown;
   toggleAll(): unknown;
+  toggleHistory(): unknown;
   clearUpdates(): unknown;
   draft(name: string, text: string): void;
   send(name: string, text: string): unknown;
@@ -72,34 +73,39 @@ export function drawPanel({ Box, Text, Markdown, Input, Button }: ElementTable, 
 
   if (view.screen === "worker") {
     const worker = workers.find((one) => one.name === view.worker);
-    const report = worker?.reports.find((one) => one.id === view.report) ?? (worker && startingReport(worker));
-    if (worker && report) {
-      const state = report.resolved ? "resolved" : report.state === "done" ? "done" : isOpen(report) && report.state === "failed" ? "failed" : "needs you";
+    if (worker) {
+      const listed = listedReports(worker, view.history);
+      const report = listed.find((one) => one.id === view.report) ?? listed[0];
+      const controls = (
+        <Box flexDirection="row" gap={1}>
+          <Button key="history" label={view.history ? "Needs you only" : "History"} onPress={() => actions.toggleHistory()} />
+          <Button key="done" label={`Done with ${worker.name}`} onPress={() => actions.done(worker.name)} />
+        </Box>
+      );
+      if (!report) {
+        return (
+          <Box flexDirection="column">
+            <Text dimColor>{`Nothing needs you from ${worker.name}.`}</Text>
+            {replyTo(worker.name)}
+            <Button key="back" label="Back" hotkey="b" onPress={() => actions.back()} />
+            {controls}
+          </Box>
+        );
+      }
+      const state = report.resolved ? "resolved" : report.state === "done" ? "done" : report.state === "failed" ? "failed" : "needs you";
       return (
         <Box flexDirection="column">
           <Text bold color="cyan">{`[${worker.name}] ${report.title}`}</Text>
-          <Text dimColor>{`${worker.reports.indexOf(report) + 1} of ${worker.reports.length} - ${state}`}</Text>
+          <Text dimColor>{`${listed.indexOf(report) + 1} of ${listed.length} - ${state}`}</Text>
           <Box flexDirection="column" overflowY="scroll">
             <Markdown text={drawable(report.body)} />
           </Box>
           {replyTo(worker.name)}
           {pager}
-          <Button key="done" label={`Done with ${worker.name}`} onPress={() => actions.done(worker.name)} />
+          {controls}
         </Box>
       );
     }
-  }
-
-  if (view.screen === "worker" && workers.some((one) => one.name === view.worker)) {
-    return (
-      <Box flexDirection="column">
-        <Text dimColor>{`No replies from ${view.worker} yet.`}</Text>
-        <Box flexDirection="row" gap={1}>
-          <Button key="back" label="Back" hotkey="b" onPress={() => actions.back()} />
-          <Button key="done" label={`Done with ${view.worker}`} onPress={() => actions.done(view.worker)} />
-        </Box>
-      </Box>
-    );
   }
 
   const rows = boardRows(workers);

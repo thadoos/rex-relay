@@ -3,7 +3,7 @@ import type { EngineInterface, PromptSubmitAttachment, Register } from "claude-c
 import { attachmentsDir, contextFor, expired, fileNameFor, withoutAttachmentLines } from "./attachments";
 import { deleteReports, loadWorkers, sweepReports, writeNote } from "./files";
 import { drawable, drawPanel, HOME_VIEW, type Actions, type CatchUp, type View } from "./panel";
-import { boardRows, describeWorker, isOpen, pendingReports, startingReport, type Worker } from "./reports";
+import { boardRows, describeWorker, isOpen, listedReports, type Worker } from "./reports";
 
 const TYPED = new Set(["composer", "bridge", "sdk"]);
 const WRAPPER = /^<cross-session-message\b[^>]*>\n([\s\S]*)\n<\/cross-session-message>$/;
@@ -29,7 +29,7 @@ const POLL_MS = 3000;
 const TYPED_KEPT = 5;
 
 const board = atom({ plugin: "relay-view", key: "board" } as const, [] as Worker[], { shape: "board-1" });
-const view = atom({ plugin: "relay-view", key: "view" } as const, HOME_VIEW, { shape: "view-1" });
+const view = atom({ plugin: "relay-view", key: "view" } as const, HOME_VIEW, { shape: "view-2" });
 const catchUp = atom({ plugin: "relay-view", key: "catchUp" } as const, { at: 0, sections: [] } as CatchUp, { shape: "catch-up-1" });
 const answered = atom({ plugin: "relay-view", key: "answered" } as const, 0, { shape: "answered-1" });
 const failure = atom({ plugin: "relay-view", key: "failure" } as const, "", { shape: "failure-1" });
@@ -163,9 +163,10 @@ async function markCatchUpSeen($: EngineInterface, session: Session, names: stri
 async function openWorker($: EngineInterface, session: Session, name: string) {
   const worker = (await refresh($, session)).find((one) => one.name === name);
   if (!worker) return show($, { screen: "board" });
-  const report = startingReport(worker);
-  await show($, { screen: "worker", worker: name, report: report?.id ?? "" });
-  if (report) await markSeen($, session, name, [report.id]);
+  const report = listedReports(worker, false)[0];
+  await show($, { screen: "worker", worker: name, report: report?.id ?? "", history: false });
+  const finished = worker.reports.filter((one) => !isOpen(one)).map((one) => one.id);
+  await markSeen($, session, name, report ? [report.id, ...finished] : finished);
 }
 
 async function page($: EngineInterface, session: Session, step: number) {
@@ -176,11 +177,22 @@ async function page($: EngineInterface, session: Session, step: number) {
   }
   const worker = (await read($, board)).find((one) => one.name === held.worker);
   if (!worker) return;
-  const at = worker.reports.findIndex((report) => report.id === held.report);
-  const report = worker.reports[Math.min(Math.max(at + step, 0), worker.reports.length - 1)];
+  const listed = listedReports(worker, held.history);
+  const at = listed.findIndex((report) => report.id === held.report);
+  const report = listed[Math.min(Math.max(at + step, 0), listed.length - 1)];
   if (!report) return;
   await show($, { report: report.id });
   await markSeen($, session, worker.name, [report.id]);
+}
+
+async function toggleHistory($: EngineInterface, session: Session) {
+  const held = await read($, view);
+  const worker = (await read($, board)).find((one) => one.name === held.worker);
+  if (!worker) return;
+  const history = !held.history;
+  const report = listedReports(worker, history).at(history ? -1 : 0);
+  await show($, { history, report: report?.id ?? "" });
+  if (report) await markSeen($, session, worker.name, [report.id]);
 }
 
 async function clearUpdates($: EngineInterface, session: Session) {
@@ -250,6 +262,7 @@ const actions = ($: EngineInterface, session: Session): Actions => ({
   page: (step) => page($, session, step),
   back: () => show($, { screen: "board" }),
   toggleAll: async () => show($, { showAll: !(await read($, view)).showAll }),
+  toggleHistory: () => toggleHistory($, session),
   clearUpdates: () => clearUpdates($, session),
   draft: (name, text) => void session.drafts.set(name, text),
   send: (name, text) => send($, session, name, text),
@@ -291,7 +304,7 @@ export const register: Register = (on, options) => {
     await $.command.register({ name: "reports", description: "Show the reports board, or one worker's reports", argumentHint: "[worker]" });
     await $.tool.register({
       name: "open_reports",
-      description: "Read the worker reports the user has not addressed, for one worker or all",
+      description: "Read the worker reports that still need the user, for one worker or all",
       inputSchema: { type: "object", properties: { worker: { type: "string" } } },
       isDeferred: false,
       isReadOnly: true,
@@ -360,10 +373,10 @@ export const register: Register = (on, options) => {
 
   on("tool.run", { tool: OPEN_REPORTS }, async ($, e) => {
     const name = String(e.worker ?? "");
-    const workers = (await refresh($, session)).filter((worker) => (name ? worker.name === name : worker.working || pendingReports(worker).length > 0));
+    const workers = (await refresh($, session)).filter((worker) => (name ? worker.name === name : worker.working || worker.reports.some(isOpen)));
     const ids = new Map(workers.map((worker) => [worker.name, worker.reports.map((report) => report.id)]));
     session.lastRead = { at: await $.clock.now(), ids };
-    if (!workers.length) return { result: name ? `${name} has no reports.` : "Nothing is unaddressed." };
+    if (!workers.length) return { result: name ? `${name} has no reports.` : "Nothing needs the user." };
     return { result: workers.map(describeWorker).join("\n\n") };
   });
 
