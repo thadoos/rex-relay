@@ -9,7 +9,7 @@ export const STATUS_LOOK: Record<Status, { symbol: string; label: string; color:
   failed: { symbol: "✕", label: "FAILED", color: "red" },
   working: { symbol: "…", label: "WORKING", color: "cyan" },
   done: { symbol: "✓", label: "DONE", color: "green" },
-  quiet: { symbol: " ", label: "quiet", color: "gray" },
+  quiet: { symbol: " ", label: "QUIET", color: "gray" },
 };
 
 const STATES: ReportState[] = ["needs-you", "waiting", "failed", "done"];

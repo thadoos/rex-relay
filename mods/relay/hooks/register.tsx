@@ -190,6 +190,16 @@ async function clearUpdates($: EngineInterface, session: Session) {
   }
 }
 
+async function leaveAfterReply($: EngineInterface) {
+  const held = await read($, view);
+  if (held.screen === "catchup" && held.section + 1 < (await read($, catchUp)).sections.length) {
+    await show($, { section: held.section + 1 });
+    return;
+  }
+  await show($, { screen: "board" });
+  if (held.screen === "catchup") await $.ui.close({ id: PANE });
+}
+
 async function send($: EngineInterface, session: Session, name: string, message: string) {
   if (session.isSending || message.trim() === "") return;
   session.isSending = true;
@@ -214,6 +224,8 @@ async function send($: EngineInterface, session: Session, name: string, message:
     await update($, failure, () => "");
     await update($, answered, (count) => count + 1);
     await markSeen($, session, name);
+    $.ui.toast(`Sent to ${name}`);
+    await leaveAfterReply($);
   } finally {
     session.isSending = false;
   }

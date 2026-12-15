@@ -1,5 +1,5 @@
 import type { ElementTable } from "claude-code";
-import type { CatchUp, View, Worker } from "../types";
+import type { CatchUp, Status, View, Worker } from "../types";
 import { boardRows, isOpen, startingReport, STATUS_LOOK } from "./reports";
 
 export type { CatchUp, View } from "../types";
@@ -104,19 +104,34 @@ export function drawPanel({ Box, Text, Markdown, Input, Button }: ElementTable, 
 
   const rows = boardRows(workers);
   const shown = view.showAll ? rows : rows.filter((row) => row.status !== "quiet");
+  const groups = (Object.keys(STATUS_LOOK) as Status[])
+    .map((status) => ({ status, members: shown.filter((row) => row.status === status) }))
+    .filter((group) => group.members.length > 0);
   return (
-    <Box flexDirection="column">
+    <Box flexDirection="column" gap={1}>
       {shown.length === 0 && <Text dimColor>Nothing needs you.</Text>}
-      {shown.map((row) => {
-        const look = STATUS_LOOK[row.status];
+      {groups.map(({ status, members }) => {
+        const look = STATUS_LOOK[status];
         return (
-          <Box flexDirection="row">
-            <Text color={look.color}>{`${look.symbol} `}</Text>
-            <Button key={`row-${row.name}`} plain label={`${row.name.padEnd(12)} ${look.label.padEnd(9)} ${row.summary}`} onPress={() => actions.openWorker(row.name)} />
+          <Box flexDirection="column">
+            <Text bold color={look.color}>{`${look.label} (${members.length})`}</Text>
+            {members.map((row) => (
+              <Box flexDirection="column">
+                <Box flexDirection="row">
+                  <Text color={look.color}>{`${look.symbol} `}</Text>
+                  <Button key={`row-${row.name}`} plain label={row.name} onPress={() => actions.openWorker(row.name)} />
+                </Box>
+                {row.summary !== "" && (
+                  <Box paddingLeft={2}>
+                    <Text dimColor>{row.summary}</Text>
+                  </Box>
+                )}
+              </Box>
+            ))}
           </Box>
         );
       })}
-      <Box flexDirection="row" gap={1} marginTop={1}>
+      <Box flexDirection="row" gap={1}>
         {rows.some((row) => row.status === "done") && <Button key="clear" label="Clear updates" onPress={() => actions.clearUpdates()} />}
         {rows.some((row) => row.status === "quiet") && <Button key="all" label={view.showAll ? "Hide quiet" : "Show all"} onPress={() => actions.toggleAll()} />}
       </Box>

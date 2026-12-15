@@ -124,6 +124,8 @@ const panel = (on: any, initial: Record<string, string> = {}, { isPlaced = true,
   const status: (string | undefined)[] = [];
   const opened: boolean[] = [];
   const asked: string[] = [];
+  const closed: string[] = [];
+  const toasts: string[] = [];
   mock.env(on, { HOME: "/home/u" });
   mock.clock(on, { now: NOW });
   const { files, note } = disk(on, initial);
@@ -140,6 +142,14 @@ const panel = (on: any, initial: Record<string, string> = {}, { isPlaced = true,
     return { value: isPlaced ? { isPlaced } : { isPlaced, reason: "narrow" } };
   });
   on("ui.scroll", () => ({ value: undefined }));
+  on("ui.close", (_: unknown, e: { id: string }) => {
+    closed.push(e.id);
+    return { value: undefined };
+  });
+  on("ui.toast", (_: unknown, e: { text: string }) => {
+    toasts.push(e.text);
+    return { value: undefined };
+  });
   on("ui.status", (_: unknown, e: { text: string | undefined }) => {
     status.push(e.text);
     return { value: undefined };
@@ -152,7 +162,7 @@ const panel = (on: any, initial: Record<string, string> = {}, { isPlaced = true,
     return { result: { questions: e.questions, answers: { [question]: answer } } };
   });
   on("tool.call", { tool: "SendMessage" }, () => ({ result: "sent" }));
-  return { passed, sent, status, opened, asked, files, note };
+  return { passed, sent, status, opened, asked, closed, toasts, files, note };
 };
 
 const report = ($: any, name: string, body = REPORT, from: string | null = `uds:/tmp/${name}.sock`) =>
@@ -183,8 +193,11 @@ test("a report reaches the chat and its worker shows on the board", async ($, on
   expect(note("api")).toEqual({ address: "uds:/tmp/api.sock", seen: [] });
   for (const surface of ["terminal", "desktop"] as const) {
     const ui = await mountPane($, surface);
-    expect(await label(ui, "row-api")).toBe("api          NEEDS YOU asks 002 (+1)");
-    expect(await label(ui, "row-web")).toBe("web          DONE      dark mode added");
+    expect(await label(ui, "row-api")).toBe("api");
+    expect(await ui.find({ type: "Text", text: "NEEDS YOU (1)" })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: "asks 002 (+1)" })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: "DONE (1)" })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: "dark mode added" })).toBeDefined();
     await ui.unmount();
   }
 });
@@ -213,7 +226,7 @@ test("browsing moves between replies, marks them seen and dismisses nothing", as
   expect(await body(ui)).toBe("Body 002");
   await ui.press({ key: "prev" });
   await ui.press({ key: "back" });
-  expect(await label(ui, "row-api")).toContain("NEEDS YOU");
+  expect(await ui.find({ type: "Text", text: "NEEDS YOU (1)" })).toBeDefined();
   expect(note("api").seen).toEqual(["001", "002"]);
   expect([...files.keys()].filter((path) => path.includes("/api/0")).length).toBe(2);
 });
@@ -222,7 +235,7 @@ test("a corrupt report file is skipped", async ($, on) => {
   panel(on, { ...API, "api/003.json": '{"id":"003",' });
   await report($, "api");
   const ui = await mountPane($);
-  expect(await label(ui, "row-api")).toContain("(+1)");
+  expect(await ui.find({ type: "Text", text: "asks 002 (+1)" })).toBeDefined();
 });
 
 test("a reply goes to the sender word for word", async ($, on) => {
@@ -254,7 +267,7 @@ test("a message sent from chat takes that worker's updates off the board", async
   const ui = await mountPane($);
   expect(await ui.find({ key: "row-web" })).toBeUndefined();
   await ui.press({ key: "all" });
-  expect(await label(ui, "row-web")).toContain("quiet");
+  expect(await ui.find({ type: "Text", text: "QUIET (1)" })).toBeDefined();
 });
 
 test("Clear updates removes done rows and keeps questions", async ($, on) => {
@@ -263,7 +276,7 @@ test("Clear updates removes done rows and keeps questions", async ($, on) => {
   const ui = await mountPane($);
   await ui.press({ key: "clear" });
   expect(await ui.find({ key: "row-web" })).toBeUndefined();
-  expect(await label(ui, "row-api")).toContain("NEEDS YOU");
+  expect(await ui.find({ type: "Text", text: "NEEDS YOU (1)" })).toBeDefined();
 });
 
 test("Done asks before deleting unanswered questions", async ($, on) => {
@@ -576,4 +589,29 @@ test("a worker stuck working for a day is no longer shown as working", async ($,
   await report($, "web");
   const ui = await mountPane($);
   expect(await ui.find({ key: "row-gone" })).toBeUndefined();
+});
+
+test("a reply from a worker's replies returns to the board and keeps the panel", async ($, on) => {
+  const { closed, toasts } = panel(on, API);
+  await report($, "api");
+  const ui = await mountPane($);
+  await ui.press({ key: "row-api" });
+  await ui.input({ key: "reply-0", text: "ship it" });
+  expect(await ui.find({ key: "row-api" })).toBeDefined();
+  expect(toasts).toEqual(["Sent to api"]);
+  expect(closed).toEqual([]);
+});
+
+test("a reply from a catch-up moves to the next worker, then closes the panel", async ($, on) => {
+  const { closed, sent } = panel(on, API);
+  await report($, "api");
+  await report($, "web");
+  await $.tool.call({ tool: "mcp__relay-view__show_catch_up", sections: [{ worker: "api", text: "Both questions" }, { worker: "web", text: "Dark mode" }] });
+  const ui = await mountPane($);
+  await ui.input({ key: "reply-0", text: "yes" });
+  expect(await body(ui)).toBe("Dark mode");
+  expect(closed).toEqual([]);
+  await ui.input({ key: "reply-1", text: "thanks" });
+  expect(sent.length).toBe(2);
+  expect(closed).toEqual(["reports"]);
 });
