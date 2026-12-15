@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -138,6 +138,7 @@ const setup = (opts: { busy?: boolean; live?: LiveSession[]; confirm?: boolean; 
     relayBlock: opts.relayBlock,
     home,
     attachmentsDir: join(home, "relay-attachments"),
+    reportsDir: join(home, "relay-reports"),
     confirm: async (msg: string) => {
       prompts.push(msg);
       opts.onConfirm?.();
@@ -262,6 +263,46 @@ test("stop closes the worker's tab and forgets it", async () => {
   assert.match(await tools.stop({ worker: "api" }), /closed api/);
   assert.equal(windows.size, 0);
   assert.match(await tools.logs({ pane: "api" }), /no pane named api/);
+});
+
+const withReport = (home: string, report: Record<string, unknown>, worker = "api") => {
+  const dir = join(home, "relay-reports", "me", worker);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "001.json"), JSON.stringify({ id: "001", state: "needs-you", summary: "which colour?", resolved: false, ...report }));
+  return dir;
+};
+
+test("stop asks before deleting unaddressed reports and keeps the worker when declined", async () => {
+  const { tools, windows, home, prompts } = setup({ confirm: false });
+  await tools.start({ repo: "api", instruction: "a" });
+  const dir = withReport(home, {});
+  assert.match(await tools.stop({ worker: "api" }), /did not confirm/);
+  assert.match(prompts.at(-1)!, /needs-you: which colour\?/);
+  assert.equal(windows.size, 1);
+  assert.equal(existsSync(dir), true);
+});
+
+test("stop deletes reports once confirmed", async () => {
+  const { tools, home } = setup({ confirm: true });
+  await tools.start({ repo: "api", instruction: "a" });
+  const dir = withReport(home, {});
+  await tools.stop({ worker: "api" });
+  assert.equal(existsSync(dir), false);
+});
+
+test("stop does not ask when every report is addressed", async () => {
+  const { tools, home, prompts } = setup({ confirm: false });
+  await tools.start({ repo: "api", instruction: "a" });
+  const dir = withReport(home, { resolved: true });
+  assert.match(await tools.stop({ worker: "api" }), /closed api/);
+  assert.equal(prompts.length, 0);
+  assert.equal(existsSync(dir), false);
+});
+
+test("a new worker does not take a name that still has reports", async () => {
+  const { tools, home } = setup();
+  withReport(home, {});
+  assert.match(await tools.start({ repo: "api", instruction: "a" }), /started api-2/);
 });
 
 test("addRepo registers nothing when the confirmation is declined", async () => {

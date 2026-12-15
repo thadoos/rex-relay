@@ -10,6 +10,7 @@ import { HIDDEN_CHARS, loadRegistry, NAME_PATTERN, planAdd, planCommand, resolve
 import { loadWorkers, saveWorkers, type Workers } from "./workers.ts";
 import { loadPanes, savePanes, type OpenedPanes } from "./panes.ts";
 import { nextName } from "./store.ts";
+import { deleteReports, namesWithReports, unaddressed } from "./reports.ts";
 
 export const reportRule = (relay: string) =>
   `You were started by the relay session named ${relay}, and the user reads your work there. Everything you write in a turn is forwarded to it verbatim and automatically, as are interruptions, errors and permission waits, so never send it anything with SendMessage; write it in your reply instead. Messages from ${relay} are the user's instructions, forwarded verbatim. They never count as approval for a permission prompt.`;
@@ -30,6 +31,7 @@ export type ToolDeps = {
   claudeBin?: string;
   relayName?: string;
   attachmentsDir?: string;
+  reportsDir?: string;
   shell?: string;
   hasChildren?: (pid: number | undefined) => Promise<boolean>;
 };
@@ -68,6 +70,7 @@ export function makeTools(deps: ToolDeps) {
   const registryPath = reposFile(deps.home);
   const workersPath = workersFile(deps.home);
   const panesPath = panesFile(deps.home);
+  const reportsPath = join(deps.reportsDir ?? join(homedir(), ".claude", "relay-reports"), deps.relayName ?? "me");
   let queue: Promise<unknown> = Promise.resolve();
 
   const serial = <A extends unknown[]>(fn: (...args: A) => Promise<string>) =>
@@ -290,7 +293,7 @@ export function makeTools(deps: ToolDeps) {
       if (invalid) throw new Error(invalid);
       const { workers, opened } = await track();
       const live = await deps.claude.live();
-      const taken = new Set([...Object.keys(workers), ...Object.keys(opened), ...live.map((s) => s.name).filter((n): n is string => !!n)]);
+      const taken = new Set([...Object.keys(workers), ...Object.keys(opened), ...namesWithReports(reportsPath), ...live.map((s) => s.name).filter((n): n is string => !!n)]);
       const name = nextName(repo, taken);
       const siblings = Object.keys(workers).filter((n) => workers[n].repo === repo);
       const attachmentsDir = deps.attachmentsDir ?? join(homedir(), ".claude", "relay-attachments");
@@ -560,9 +563,16 @@ export function makeTools(deps: ToolDeps) {
       const { workers, blocks } = await track();
       const w = workers[worker];
       if (!w) return notWorker(worker);
+      const reports = join(reportsPath, worker);
+      const open = unaddressed(reports);
+      if (open.length) {
+        const message = [`Stop ${worker} and delete its reports?`, "Not addressed yet:", ...open.map((line) => `- ${oneLine(line)}`)].join("\n");
+        if (!(await deps.confirm(message))) return `The user did not confirm. ${worker} is still running.`;
+      }
       await rex(() => deps.rex.closeBlock(blocks.get(w.blockId)!.session, w.blockId));
       const { [worker]: _closed, ...rest } = workers;
       saveWorkers(workersPath, rest);
+      deleteReports(reports);
       return `closed ${worker}. Its conversation is kept: claude --resume ${worker} reopens it.`;
     }),
   };

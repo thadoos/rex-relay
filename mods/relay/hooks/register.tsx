@@ -1,12 +1,14 @@
 import { atom, read, update } from "claude-code";
 import type { EngineInterface, PromptSubmitAttachment, Register } from "claude-code";
 import { attachmentsDir, contextFor, expired, fileNameFor, withoutAttachmentLines } from "./attachments";
+import { deleteWorker, loadWorkers, sweepReports, writeNote } from "./files";
+import { drawable, drawPanel, HOME_VIEW, type Actions, type CatchUp, type View } from "./panel";
+import { boardRows, describeWorker, isOpen, pendingReports, startingReport, type Worker } from "./reports";
 
 const TYPED = new Set(["composer", "bridge", "sdk"]);
 const WRAPPER = /^<cross-session-message\b[^>]*>\n([\s\S]*)\n<\/cross-session-message>$/;
 const HEADER = /^# (\[[^\]\n]+\][^\n]*)(?:\n|$)/;
 const ESCAPED_TAG = /<\\(?=\/?\s*(?:cross-session-message|teammate-message)\b)/gi;
-const UNDRAWABLE = /[^\P{Cc}\t\n]/gu;
 
 const ENVELOPE_END = /\n<\/cross-session-message>$/;
 const RETYPE_REQUEST = "[relay view] The user cannot see this report. Repeat it to them word for word, header included.";
@@ -20,18 +22,19 @@ const PANE = "reports";
 const NOT_CONFIRMED = "The user did not confirm this start. Do not retry; tell them what you wanted to start.";
 const SEND_NOT_CONFIRMED = "The user did not confirm this send. Do not retry; tell them what you wanted to send.";
 const SEND_HAS_HIDDEN = "Not sent: the recipient or message has hidden characters, so the user did not confirm it. Do not retry; tell them what you wanted to send.";
+const OPEN_REPORTS = "mcp__relay-view__open_reports";
+const SHOW_CATCH_UP = "mcp__relay-view__show_catch_up";
+const CLEAR_REPORTS = "mcp__relay-view__clear_reports";
+const POLL_MS = 3000;
 const TYPED_KEPT = 5;
 
-const queue = atom({ plugin: "relay-view", key: "queue" } as const, [] as string[], { shape: "queue-1" });
+const board = atom({ plugin: "relay-view", key: "board" } as const, [] as Worker[], { shape: "board-1" });
+const view = atom({ plugin: "relay-view", key: "view" } as const, HOME_VIEW, { shape: "view-1" });
+const catchUp = atom({ plugin: "relay-view", key: "catchUp" } as const, { at: 0, sections: [] } as CatchUp, { shape: "catch-up-1" });
 const answered = atom({ plugin: "relay-view", key: "answered" } as const, 0, { shape: "answered-1" });
 const failure = atom({ plugin: "relay-view", key: "failure" } as const, "", { shape: "failure-1" });
 
 const unescapeTags = (text: string) => text.replace(ESCAPED_TAG, "<");
-
-const parseEntry = (entry: string) => {
-  const { to, name, text } = JSON.parse(entry) as { to: string; name?: string; text: string };
-  return { to, name: name ?? to, text };
-};
 
 const useTyped = (typed: string[], to: string, message: string) => {
   const text = message.trim();
@@ -53,58 +56,6 @@ const confirmed = async ($: EngineInterface, question: string, yes: string) => {
     return (await $.ui.ask(question, [yes, "Cancel"])) === yes;
   } catch {
     return false;
-  }
-};
-
-const save = async ($: EngineInterface, change: (list: string[]) => string[]) => {
-  const list = await update($, queue, change);
-  await $.store.set("queue", list);
-  return list;
-};
-
-const show = async ($: EngineInterface, list: string[], focus = false) => {
-  if (list.length === 0) {
-    $.ui.status(undefined);
-    await $.ui.close({ id: PANE });
-    return;
-  }
-  const opened = await $.ui.open({ id: PANE, title: "Reports", ...(focus ? { focus: true as const } : {}) });
-  $.ui.status(opened.isPlaced ? undefined : `${list.length} ${list.length === 1 ? "report" : "reports"} waiting - /reports`);
-};
-
-const advance = async ($: EngineInterface, reply: { draft: string; isSending: boolean }, message: string) => {
-  if (reply.isSending) return;
-  reply.isSending = true;
-  try {
-    const head = (await read($, queue))[0];
-    if (head === undefined) return;
-    const { to, name } = parseEntry(head);
-    if (message.trim() !== "") {
-      let reason: string | undefined;
-      try {
-        if (to === "") {
-          reason = "the report has no sender address";
-        } else {
-          const sent = await $.session.send({ to, text: message });
-          if (!sent.isDelivered) reason = sent.reason;
-        }
-      } catch (error) {
-        reason = error instanceof Error ? error.message : String(error);
-      }
-      if (reason !== undefined) {
-        reply.draft = message;
-        await update($, failure, () => `Not sent to ${name}: ${reason}`);
-        return;
-      }
-    }
-    const list = await save($, (held) => (held[0] === head ? held.slice(1) : held));
-    reply.draft = "";
-    await update($, failure, () => "");
-    await update($, answered, (count) => count + 1);
-    await show($, list);
-    await $.ui.scroll({ to: "start", in: PANE }).catch(() => undefined);
-  } finally {
-    reply.isSending = false;
   }
 };
 
@@ -151,25 +102,160 @@ const saveAttachments = async ($: EngineInterface, attachments: readonly PromptS
   return contextFor(saved, failed);
 };
 
+type Session = {
+  drafts: Map<string, string>;
+  isSending: boolean;
+  isDismissed: boolean;
+  isPlaced: boolean;
+  isRemote: boolean;
+  writing: Promise<unknown>;
+};
+
+async function refresh($: EngineInterface, session: Session) {
+  const workers = await loadWorkers($);
+  if (JSON.stringify(workers) !== JSON.stringify(await read($, board))) await update($, board, () => workers);
+  const waiting = boardRows(workers).filter((row) => row.status === "needs-you" || row.status === "failed").length;
+  $.ui.status(!session.isDismissed && session.isPlaced ? undefined : waiting ? `${waiting} ${waiting === 1 ? "worker needs" : "workers need"} you - /reports` : undefined);
+  return workers;
+}
+
+async function open($: EngineInterface, session: Session, focus = false) {
+  if (focus) session.isDismissed = false;
+  if (!session.isDismissed) session.isPlaced = (await $.ui.open({ id: PANE, title: "Reports", ...(focus ? { focus: true as const } : {}) })).isPlaced;
+  await refresh($, session);
+}
+
+function markSeen($: EngineInterface, session: Session, name: string, ids?: string[]) {
+  const result = session.writing.then(async () => {
+    const worker = (await loadWorkers($)).find((one) => one.name === name);
+    if (!worker) return;
+    const present = worker.reports.map((report) => report.id);
+    const seen = present.filter((id) => worker.seen.includes(id) || !ids || ids.includes(id));
+    await writeNote($, name, { address: worker.address, seen });
+    await refresh($, session);
+  });
+  session.writing = result.catch(() => undefined);
+  return result;
+}
+
+function remember($: EngineInterface, session: Session, name: string, address: string) {
+  const result = session.writing.then(async () => {
+    const worker = (await loadWorkers($)).find((one) => one.name === name);
+    if (worker && address && worker.address !== address) await writeNote($, name, { address, seen: worker.seen });
+    return worker !== undefined;
+  });
+  session.writing = result.catch(() => undefined);
+  return result;
+}
+
+async function show($: EngineInterface, change: Partial<View>) {
+  await update($, failure, () => "");
+  await update($, view, (held) => ({ ...held, ...change }));
+  await $.ui.scroll({ to: "start", in: PANE }).catch(() => undefined);
+}
+
+async function openWorker($: EngineInterface, session: Session, name: string) {
+  const worker = (await refresh($, session)).find((one) => one.name === name);
+  const report = worker && startingReport(worker);
+  if (!worker || !report) return show($, { screen: "board" });
+  await show($, { screen: "worker", worker: name, report: report.id });
+  await markSeen($, session, name, [report.id]);
+}
+
+async function page($: EngineInterface, session: Session, step: number) {
+  const held = await read($, view);
+  if (held.screen === "catchup") {
+    const count = (await read($, catchUp)).sections.length;
+    return show($, { section: Math.min(Math.max(held.section + step, 0), count - 1) });
+  }
+  const worker = (await read($, board)).find((one) => one.name === held.worker);
+  if (!worker) return;
+  const at = worker.reports.findIndex((report) => report.id === held.report);
+  const report = worker.reports[Math.min(Math.max(at + step, 0), worker.reports.length - 1)];
+  if (!report) return;
+  await show($, { report: report.id });
+  await markSeen($, session, worker.name, [report.id]);
+}
+
+async function clearUpdates($: EngineInterface, session: Session) {
+  for (const worker of await refresh($, session)) {
+    const updates = worker.reports.filter((report) => !isOpen(report)).map((report) => report.id);
+    await markSeen($, session, worker.name, updates);
+  }
+}
+
+async function send($: EngineInterface, session: Session, name: string, message: string) {
+  if (session.isSending || message.trim() === "") return;
+  session.isSending = true;
+  try {
+    const to = (await refresh($, session)).find((one) => one.name === name)?.address;
+    let reason: string | undefined;
+    try {
+      if (!to) reason = "the report has no sender address";
+      else {
+        const sent = await $.session.send({ to, text: message });
+        if (!sent.isDelivered) reason = sent.reason;
+      }
+    } catch (error) {
+      reason = error instanceof Error ? error.message : String(error);
+    }
+    if (reason !== undefined) {
+      session.drafts.set(name, message);
+      await update($, failure, () => `Not sent to ${name}: ${reason}`);
+      return;
+    }
+    session.drafts.delete(name);
+    await update($, failure, () => "");
+    await update($, answered, (count) => count + 1);
+    await markSeen($, session, name);
+  } finally {
+    session.isSending = false;
+  }
+}
+
+async function clear($: EngineInterface, session: Session, name: string) {
+  await deleteWorker($, name);
+  session.drafts.delete(name);
+  await refresh($, session);
+}
+
+async function done($: EngineInterface, session: Session, name: string) {
+  const unanswered = (await refresh($, session)).find((one) => one.name === name)?.reports.filter(isOpen).length ?? 0;
+  if (unanswered && !(await confirmed($, `${name} still has ${unanswered} unanswered. Delete all its reports?`, "Delete"))) return;
+  await clear($, session, name);
+  await show($, { screen: "board" });
+}
+
+const actions = ($: EngineInterface, session: Session): Actions => ({
+  openWorker: (name) => openWorker($, session, name),
+  page: (step) => page($, session, step),
+  back: () => show($, { screen: "board" }),
+  toggleAll: async () => show($, { showAll: !(await read($, view)).showAll }),
+  clearUpdates: () => clearUpdates($, session),
+  draft: (name, text) => void session.drafts.set(name, text),
+  send: (name, text) => send($, session, name, text),
+  done: (name) => done($, session, name),
+});
+
 export const register: Register = (on, options) => {
-  const display = options.display ?? "panel";
+  const display = options.display ?? "reply";
   const asReply = display === "reply";
   const isBypassed = options.confirm === "never";
   const pending: string[] = [];
   let isReportTurn = false;
   let isUserWaiting = false;
-  const reply = { draft: "", isSending: false };
+  const session: Session = { drafts: new Map(), isSending: false, isDismissed: false, isPlaced: true, isRemote: false, writing: Promise.resolve() };
   const typed: string[] = [];
 
   on("session.receive", async ($, e, next) => {
     const isReport = e.agentId === undefined && e.origin.kind === "peer" && e.origin.plugin === "relay-worker";
-    if (isReport && display === "panel") {
-      const text = unescapeTags(WRAPPER.exec(e.text)?.[1] ?? e.text);
-      const name = SENDER_NAME.exec(e.text)?.[1] || HEADER_NAME.exec(HEADER.exec(text)?.[1] ?? "")?.[1];
-      if (name) {
-        const to = SENDER_ADDRESS.exec(e.text)?.[1] ?? "";
-        await show($, await save($, (held) => [...held, JSON.stringify({ to, name, text })]));
-        return { consumed: "shown in the reports panel" };
+    if (isReport) {
+      const header = HEADER.exec(unescapeTags(WRAPPER.exec(e.text)?.[1] ?? e.text))?.[1] ?? "";
+      const name = SENDER_NAME.exec(e.text)?.[1] || HEADER_NAME.exec(header)?.[1] || "";
+      const isStored = await remember($, session, name, SENDER_ADDRESS.exec(e.text)?.[1] ?? "").catch(() => false);
+      if (isStored) {
+        await open($, session);
+        if (display === "panel") return { consumed: "shown in the reports panel" };
       }
     }
     if (isReport && display === "retype") return next({ ...e, text: e.text.replace(ENVELOPE_END, `\n\n${RETYPE_REQUEST}$&`) });
@@ -182,62 +268,119 @@ export const register: Register = (on, options) => {
 
   on("session.start", async ($, e, next) => {
     await sweep($);
-    if (display !== "panel") return next(e);
-    await $.command.register({ name: "reports", description: "Show worker reports waiting for you" });
-    const stored = await $.store.get("queue");
-    if (Array.isArray(stored)) {
-      const list = await update($, queue, () => stored as string[]);
-      if (list.length > 0) await show($, list);
-    }
+    await sweepReports($).catch(() => undefined);
+    await $.command.register({ name: "reports", description: "Show the reports board, or one worker's reports", argumentHint: "[worker]" });
+    await $.tool.register({
+      name: "open_reports",
+      description: "Read the worker reports the user has not addressed, for one worker or all",
+      inputSchema: { type: "object", properties: { worker: { type: "string" } } },
+      isDeferred: false,
+      isReadOnly: true,
+    });
+    await $.tool.register({
+      name: "show_catch_up",
+      description: "Show your compiled catch-up in the reports panel, one section per worker, in Markdown",
+      inputSchema: {
+        type: "object",
+        properties: { sections: { type: "array", minItems: 1, items: { type: "object", properties: { worker: { type: "string" }, text: { type: "string" } }, required: ["worker", "text"] } } },
+        required: ["sections"],
+      },
+      isDeferred: false,
+    });
+    await $.tool.register({
+      name: "clear_reports",
+      description: "Delete one worker's reports, only when the user asks. The user is asked to confirm",
+      inputSchema: { type: "object", properties: { worker: { type: "string" } }, required: ["worker"] },
+      isDeferred: false,
+      isDestructive: true,
+    });
+    if ((await refresh($, session)).length > 0) await open($, session);
+    $.clock.every(POLL_MS, () => void refresh($, session).catch(() => undefined));
     return next(e);
   });
 
-  on("command.run", { command: "reports" }, async ($) => {
-    const list = await read($, queue);
-    if (list.length === 0) return { text: "No reports waiting." };
-    await show($, list, true);
+  on("command.run", { command: "reports" }, async ($, e) => {
+    const name = e.args.trim();
+    const workers = await refresh($, session);
+    if (name && !workers.some((worker) => worker.name === name)) return { text: `No reports from ${name}.` };
+    await open($, session, true);
+    if (name) await openWorker($, session, name);
+    else await show($, { screen: "board" });
     return {};
   });
 
-  on("ui.render", { component: "Pane", requestId: PANE }, async ($, e) => {
-    const { Box, Text, Markdown, Input, Button } = $.ui.resolve(e);
-    const list = await read($, queue);
-    const answeredCount = await read($, answered);
-    const error = await read($, failure);
-    const head = list[0];
-    if (head === undefined) return <Text dimColor>No reports waiting.</Text>;
-    const { name, text } = parseEntry(head);
-    const match = HEADER.exec(text);
-    return (
-      <Box flexDirection="column">
-        <Text bold color="cyan">
-          {match?.[1] ?? name}
-        </Text>
-        <Text dimColor>{`1 of ${list.length}`}</Text>
-        <Box flexDirection="column" overflowY="scroll">
-          <Markdown text={text.slice(match?.[0].length ?? 0).replace(UNDRAWABLE, "").slice(0, 90000)} />
-        </Box>
-        {error !== "" && <Text color="red">{error}</Text>}
-        <Input
-          key={`reply-${answeredCount}`}
-          label="Reply"
-          placeholder="Leave empty to continue without sending"
-          submitLabel="continue"
-          rows={2}
-          autoFocus
-          value={reply.draft}
-          onInput={(v) => {
-            reply.draft = v;
-          }}
-          onSubmit={(v) => advance($, reply, v)}
-        />
-        <Button key="continue" label="Continue" onPress={() => advance($, reply, reply.draft)} />
-      </Box>
-    );
+  on("ui.close", { id: PANE }, async ($, e, next) => {
+    const result = await next(e);
+    if (e.origin.kind === "person") session.isDismissed = true;
+    return result;
+  });
+
+  on("ui.render", { component: "Pane", requestId: PANE }, async ($, e) =>
+    drawPanel(
+      $.ui.resolve(e),
+      {
+        workers: await read($, board),
+        view: await read($, view),
+        catchUp: await read($, catchUp),
+        error: await read($, failure),
+        inputKey: `reply-${await read($, answered)}`,
+        draft: (name) => session.drafts.get(name) ?? "",
+      },
+      actions($, session),
+    ),
+  );
+
+  on("tool.check", { tool: OPEN_REPORTS }, () => ({ decision: "allow" as const }));
+  on("tool.check", { tool: SHOW_CATCH_UP }, () => ({ decision: "allow" as const }));
+  on("tool.check", { tool: CLEAR_REPORTS }, () => ({ decision: "allow" as const }));
+
+  on("tool.run", { tool: OPEN_REPORTS }, async ($, e) => {
+    const name = String(e.worker ?? "");
+    const workers = (await refresh($, session)).filter((worker) => (name ? worker.name === name : worker.working || pendingReports(worker).length > 0));
+    if (!workers.length) return { result: name ? `${name} has no reports.` : "Nothing is unaddressed." };
+    return { result: workers.map(describeWorker).join("\n\n") };
+  });
+
+  on("tool.run", { tool: SHOW_CATCH_UP }, async ($, e) => {
+    const workers = await refresh($, session);
+    const given = (Array.isArray(e.sections) ? e.sections : []) as CatchUp["sections"];
+    const sections = given.filter((section) => workers.some((worker) => worker.name === section.worker));
+    if (!sections.length) return { deny: "No section names a worker with reports." };
+    const inChat = "The user cannot see the panel now. Write the catch-up as your reply instead.";
+    if (session.isRemote) return { result: inChat };
+    await open($, session, true);
+    if (!session.isPlaced) return { result: inChat };
+    const at = await $.clock.now();
+    await update($, catchUp, () => ({ at, sections }));
+    await show($, { screen: "catchup", section: 0 });
+    for (const section of sections) await markSeen($, session, section.worker);
+    return { result: "Shown in the reports panel. Do not repeat it in chat; say only that it is there." };
+  });
+
+  on("tool.run", { tool: CLEAR_REPORTS }, async ($, e) => {
+    const name = String(e.worker ?? "");
+    const worker = (await refresh($, session)).find((one) => one.name === name);
+    if (!worker) return { result: `${name} has no reports.` };
+    const unanswered = worker.reports.filter(isOpen).length;
+    const question = `Delete all reports from ${name}?${unanswered ? ` ${unanswered} still unanswered.` : ""}`;
+    if (!(await confirmed($, question, "Delete"))) return { result: "The user did not confirm. Nothing was deleted." };
+    await clear($, session, name);
+    return { result: `Deleted the reports from ${name}.` };
+  });
+
+  on("tool.call", { tool: "SendMessage" }, async ($, e, next) => {
+    const result = await next(e);
+    if (e.message && !result.deny && !result.isError) {
+      const to = String(e.to);
+      const worker = (await loadWorkers($).catch(() => [])).find((one) => one.name === to || one.address === to);
+      if (worker) await markSeen($, session, worker.name).catch(() => undefined);
+    }
+    return result;
   });
 
   on("prompt.submit", async ($, e, next) => {
     if (!TYPED.has(e.origin.kind)) return next(e);
+    session.isRemote = e.origin.kind === "bridge";
     isUserWaiting = true;
     typed.push(e.text.trim());
     if (typed.length > TYPED_KEPT) typed.shift();
@@ -299,7 +442,7 @@ export const register: Register = (on, options) => {
         <Text bold color="cyan">
           {match[1]}
         </Text>
-        <Markdown text={unescapeTags(e.props.text.slice(match[0].length)).replace(UNDRAWABLE, "")} />
+        <Markdown text={drawable(unescapeTags(e.props.text.slice(match[0].length)))} />
       </Box>
     );
   });

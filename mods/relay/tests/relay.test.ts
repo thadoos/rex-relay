@@ -92,12 +92,41 @@ test("in retype mode the relay model is asked to repeat the report", { options: 
   expect(calls.length).toBe(1);
 });
 
-const panel = (on: any, { isPlaced = true, isDelivered = true } = {}) => {
+const ROOT = "/home/u/.claude/relay-reports/me";
+const NOW = 8 * 86_400_000;
+
+const stored = (id: string, over: Record<string, unknown> = {}) =>
+  JSON.stringify({ id, at: NOW, title: `Task ${id}`, body: `Body ${id}`, state: "needs-you", summary: `asks ${id}`, resolved: false, ...over });
+
+const disk = (on: any, initial: Record<string, string>) => {
+  const files = new Map(Object.entries(initial).map(([path, text]) => [`${ROOT}/${path}`, text]));
+  const under = (dir: string) => [...files.keys()].filter((path) => path.startsWith(`${dir}/`)).map((path) => path.slice(dir.length + 1));
+  on("fs.list", (_: unknown, e: { path: string }) => {
+    const names = new Map(under(e.path).map((rest) => [rest.split("/")[0]!, rest.includes("/") ? "dir" : "file"]));
+    return { value: [...names].map(([name, kind]) => ({ name, kind, size: 1, mtimeMs: 0, isLink: false })) };
+  });
+  on("fs.read", (_: unknown, e: { path: string }) => (files.has(e.path) ? { value: files.get(e.path) } : { deny: "ENOENT" }));
+  on("fs.write", (_: unknown, e: { path: string; text: string }) => {
+    files.set(e.path, e.text);
+    return { value: undefined };
+  });
+  on("fs.remove", (_: unknown, e: { path: string }) => {
+    files.delete(e.path);
+    return { value: undefined };
+  });
+  const note = (worker: string) => JSON.parse(files.get(`${ROOT}/${worker}/relay.json`) ?? "null");
+  return { files, note };
+};
+
+const panel = (on: any, initial: Record<string, string> = {}, { isPlaced = true, isDelivered = true, answer = "" } = {}) => {
   const passed: string[] = [];
   const sent: { to: string; text: string }[] = [];
   const status: (string | undefined)[] = [];
-  const closed: string[] = [];
-  mock.store(on);
+  const opened: boolean[] = [];
+  const asked: string[] = [];
+  mock.env(on, { HOME: "/home/u" });
+  mock.clock(on, { now: NOW });
+  const { files, note } = disk(on, initial);
   on("session.receive", (_: unknown, e: { text: string }) => {
     passed.push(e.text);
     return { text: e.text };
@@ -106,19 +135,26 @@ const panel = (on: any, { isPlaced = true, isDelivered = true } = {}) => {
     sent.push({ to: e.to, text: e.text });
     return isDelivered ? { isDelivered } : { isDelivered, reason: "nobody by that name" };
   });
-  on("ui.open", () => ({ value: isPlaced ? { isPlaced } : { isPlaced, reason: "narrow" } }));
-  on("ui.close", (_: unknown, e: { id: string }) => {
-    closed.push(e.id);
-    return { value: undefined };
+  on("ui.open", () => {
+    opened.push(true);
+    return { value: isPlaced ? { isPlaced } : { isPlaced, reason: "narrow" } };
   });
+  on("ui.scroll", () => ({ value: undefined }));
   on("ui.status", (_: unknown, e: { text: string | undefined }) => {
     status.push(e.text);
     return { value: undefined };
   });
-  return { passed, sent, status, closed };
+  on("prompt.submit", (_: unknown, e: { text: string }) => ({ text: e.text }));
+  on("tool.call", { tool: "AskUserQuestion" }, (_: unknown, e: { questions: { question: string }[] }) => {
+    const question = e.questions[0]!.question;
+    asked.push(question);
+    return { result: { questions: e.questions, answers: { [question]: answer } } };
+  });
+  on("tool.call", { tool: "SendMessage" }, () => ({ result: "sent" }));
+  return { passed, sent, status, opened, asked, files, note };
 };
 
-const report = ($: any, name: string, body: string, from: string | null = "uds:/tmp/w.sock") =>
+const report = ($: any, name: string, body = REPORT, from: string | null = `uds:/tmp/${name}.sock`) =>
   $.session.receive({
     origin: { kind: "peer", plugin: "relay-worker" },
     text: `<cross-session-message${from === null ? "" : ` from="${from}"`} from-name="${name}">\n${body}\n</cross-session-message>`,
@@ -133,74 +169,188 @@ const mountPane = ($: any, surface = "terminal") =>
     props: { title: "Reports", isFocused: false, bodyColumns: 60, placement: "dock", scroll: { offset: 0, bodyRows: 20 }, view: {} },
   });
 
-const SECOND = "# [web] Add dark mode\n\nAll set.";
+const body = async (ui: any) => (await ui.find({ type: "Markdown" }))?.props.text;
+const label = async (ui: any, key: string) => (await ui.find({ key }))?.props.label;
 
-test("a report is consumed and shown in the panel under its header", async ($, on) => {
-  const { passed } = panel(on);
-  expect((await report($, "api", REPORT)).consumed).toBe("shown in the reports panel");
-  expect(passed).toEqual([]);
+const API = { "api/001.json": stored("001"), "api/002.json": stored("002"), "web/001.json": stored("001", { state: "done", summary: "dark mode added" }) };
+
+test("a report reaches the chat and its worker shows on the board", async ($, on) => {
+  const { passed, note, opened } = panel(on, API);
+  expect((await report($, "api")).consumed).toBeUndefined();
+  expect(passed.length).toBe(1);
+  expect(opened.length).toBe(1);
+  expect(note("api")).toEqual({ address: "uds:/tmp/api.sock", seen: [] });
   for (const surface of ["terminal", "desktop"] as const) {
     const ui = await mountPane($, surface);
-    expect((await ui.find({ type: "Text" }))?.text).toBe("[api] Fix PDF export crash");
-    expect((await ui.find({ type: "Markdown" }))?.props.text).toBe("\nDone. `a <b> & \"c\"`");
+    expect(await label(ui, "row-api")).toBe("api          NEEDS YOU asks 002 (+1)");
+    expect(await label(ui, "row-web")).toBe("web          DONE      dark mode added");
     await ui.unmount();
   }
 });
 
-test("Enter sends the reply to the sender word for word and shows the next report", async ($, on) => {
-  const { sent } = panel(on);
-  await report($, "api-2", REPORT, "uds:/tmp/api-2.sock");
-  await report($, "web", SECOND);
+test("panel mode keeps a stored report out of the chat", { options: { display: "panel" } }, async ($, on) => {
+  const { passed } = panel(on, API);
+  expect((await report($, "api")).consumed).toBe("shown in the reports panel");
+  expect(passed).toEqual([]);
+});
+
+test("a sender name that is not a worker touches no file and is left to the model", { options: { display: "panel" } }, async ($, on) => {
+  const { passed, files } = panel(on, API);
+  const before = [...files.keys()];
+  expect((await report($, "../x")).consumed).toBeUndefined();
+  expect(passed.length).toBe(1);
+  expect([...files.keys()]).toEqual(before);
+});
+
+test("browsing moves between replies, marks them seen and dismisses nothing", async ($, on) => {
+  const { files, note } = panel(on, API);
+  await report($, "api");
   const ui = await mountPane($);
+  await ui.press({ key: "row-api" });
+  expect(await body(ui)).toBe("Body 001");
+  await ui.press({ key: "next" });
+  expect(await body(ui)).toBe("Body 002");
+  await ui.press({ key: "prev" });
+  await ui.press({ key: "back" });
+  expect(await label(ui, "row-api")).toContain("NEEDS YOU");
+  expect(note("api").seen).toEqual(["001", "002"]);
+  expect([...files.keys()].filter((path) => path.includes("/api/0")).length).toBe(2);
+});
+
+test("a corrupt report file is skipped", async ($, on) => {
+  panel(on, { ...API, "api/003.json": '{"id":"003",' });
+  await report($, "api");
+  const ui = await mountPane($);
+  expect(await label(ui, "row-api")).toContain("(+1)");
+});
+
+test("a reply goes to the sender word for word", async ($, on) => {
+  const { sent, note } = panel(on, API);
+  await report($, "api");
+  const ui = await mountPane($);
+  await ui.press({ key: "row-api" });
   await ui.input({ key: "reply-0", text: "  ship it\nnow " });
-  expect(sent).toEqual([{ to: "uds:/tmp/api-2.sock", text: "  ship it\nnow " }]);
-  expect((await ui.find({ type: "Text" }))?.text).toBe("[web] Add dark mode");
+  expect(sent).toEqual([{ to: "uds:/tmp/api.sock", text: "  ship it\nnow " }]);
+  expect(note("api").seen).toEqual(["001", "002"]);
 });
 
-test("a reply to a report with no sender address fails and sends nothing", async ($, on) => {
-  const { sent } = panel(on);
-  expect((await report($, "api", REPORT, null)).consumed).toBe("shown in the reports panel");
+test("a reply that is not delivered stays in the field and marks nothing more", async ($, on) => {
+  const { note } = panel(on, API, { isDelivered: false });
+  await report($, "api");
   const ui = await mountPane($);
+  await ui.press({ key: "row-api" });
   await ui.input({ key: "reply-0", text: "ship it" });
-  expect(sent).toEqual([]);
-  expect((await ui.find({ type: "Text" }))?.text).toBe("[api] Fix PDF export crash");
-  expect(await ui.find({ type: "Text", text: /Not sent to api: the report has no sender address/ })).toBeDefined();
-});
-
-test("Continue with an empty reply sends nothing and closes the panel after the last report", async ($, on) => {
-  const { sent, closed } = panel(on);
-  await report($, "api", REPORT);
-  await report($, "web", SECOND);
-  const ui = await mountPane($);
-  await ui.press({ key: "continue" });
-  expect((await ui.find({ type: "Text" }))?.text).toBe("[web] Add dark mode");
-  expect(closed).toEqual([]);
-  await ui.press({ key: "continue" });
-  expect(sent).toEqual([]);
-  expect(closed).toEqual(["reports"]);
-});
-
-test("a failed delivery keeps the report and shows why", async ($, on) => {
-  panel(on, { isDelivered: false });
-  await report($, "api", REPORT);
-  const ui = await mountPane($);
-  await ui.input({ key: "reply-0", text: "ship it" });
-  expect((await ui.find({ type: "Text" }))?.text).toBe("[api] Fix PDF export crash");
   expect(await ui.find({ type: "Text", text: /Not sent to api: nobody by that name/ })).toBeDefined();
+  expect((await ui.find({ key: "reply-0" }))?.props.value).toBe("ship it");
+  expect(note("api").seen).toEqual(["001"]);
 });
 
-test("a panel that cannot be placed leaves a waiting status", async ($, on) => {
-  const { status } = panel(on, { isPlaced: false });
-  await report($, "api", REPORT);
-  expect(status.at(-1)).toBe("1 report waiting - /reports");
-  await report($, "web", SECOND);
-  expect(status.at(-1)).toBe("2 reports waiting - /reports");
+test("a message sent from chat takes that worker's updates off the board", async ($, on) => {
+  const { note } = panel(on, API, { answer: "Send" });
+  await report($, "web");
+  await $.tool.call({ tool: "SendMessage", to: "web", message: "thanks" });
+  expect(note("web").seen).toEqual(["001"]);
+  const ui = await mountPane($);
+  expect(await ui.find({ key: "row-web" })).toBeUndefined();
+  await ui.press({ key: "all" });
+  expect(await label(ui, "row-web")).toContain("quiet");
+});
+
+test("Clear updates removes done rows and keeps questions", async ($, on) => {
+  panel(on, API);
+  await report($, "api");
+  const ui = await mountPane($);
+  await ui.press({ key: "clear" });
+  expect(await ui.find({ key: "row-web" })).toBeUndefined();
+  expect(await label(ui, "row-api")).toContain("NEEDS YOU");
+});
+
+test("Done asks before deleting unanswered questions", async ($, on) => {
+  const { files, asked } = panel(on, API, { answer: "Cancel" });
+  await report($, "api");
+  const ui = await mountPane($);
+  await ui.press({ key: "row-api" });
+  await ui.press({ key: "done" });
+  expect(asked).toEqual(["api still has 2 unanswered. Delete all its reports?"]);
+  expect(files.has(`${ROOT}/api/001.json`)).toBe(true);
+});
+
+test("Done deletes a worker that has nothing open without asking", async ($, on) => {
+  const { files, asked } = panel(on, API);
+  await report($, "web");
+  const ui = await mountPane($);
+  await ui.press({ key: "row-web" });
+  await ui.press({ key: "done" });
+  expect(asked).toEqual([]);
+  expect([...files.keys()].some((path) => path.startsWith(`${ROOT}/web/`))).toBe(false);
+});
+
+test("a pane that cannot be placed leaves a status", async ($, on) => {
+  const { status } = panel(on, API, { isPlaced: false });
+  await report($, "api");
+  expect(status.at(-1)).toBe("1 worker needs you - /reports");
 });
 
 test("the panel leaves messages from other sessions to the model", async ($, on) => {
-  const { passed } = panel(on);
+  const { passed, opened } = panel(on, API);
   expect((await receive($, "hello", "something-else")).consumed).toBeUndefined();
   expect(passed.length).toBe(1);
+  expect(opened).toEqual([]);
+});
+
+const openReports = ($: any, worker?: string) => $.tool.call({ tool: "mcp__relay-view__open_reports", ...(worker ? { worker } : {}) });
+const catchUpOn = ($: any) => $.tool.call({ tool: "mcp__relay-view__show_catch_up", sections: [{ worker: "api", text: "Both questions" }] });
+
+test("the relay reads only what is unaddressed", async ($, on) => {
+  panel(on, { ...API, "api/000.json": stored("000", { resolved: true, body: "old" }) });
+  const { result } = await openReports($, "api");
+  expect(result).toContain("## api: NEEDS YOU");
+  expect(result).toContain("Body 001");
+  expect(result).not.toContain("old");
+});
+
+test("a catch-up is shown in the panel and counts later replies", async ($, on) => {
+  const { files } = panel(on, API);
+  expect((await catchUpOn($)).result).toContain("Shown in the reports panel");
+  files.set(`${ROOT}/api/003.json`, stored("003", { at: NOW + 1 }));
+  await report($, "api");
+  const ui = await mountPane($);
+  expect(await body(ui)).toBe("Both questions");
+  expect(await ui.find({ type: "Text", text: /1 new since this summary/ })).toBeDefined();
+  await ui.press({ key: "originals" });
+  expect(await body(ui)).toBe("Body 001");
+});
+
+test("a catch-up asked remotely is answered in chat", async ($, on) => {
+  panel(on, API);
+  await $.prompt.submit({ text: "catch me up", origin: { kind: "bridge" }, wait: false });
+  expect((await catchUpOn($)).result).toContain("as your reply");
+});
+
+test("a catch-up with no room for the panel is answered in chat", async ($, on) => {
+  panel(on, API, { isPlaced: false });
+  expect((await catchUpOn($)).result).toContain("as your reply");
+});
+
+test("clearing by request asks first", async ($, on) => {
+  const { files, asked } = panel(on, API, { answer: "Delete" });
+  await $.tool.call({ tool: "mcp__relay-view__clear_reports", worker: "api" });
+  expect(asked).toEqual(["Delete all reports from api? 2 still unanswered."]);
+  expect([...files.keys()].some((path) => path.startsWith(`${ROOT}/api/`))).toBe(false);
+});
+
+test("session start sweeps only old reports that are answered or seen", async ($, on) => {
+  const old = { at: 0 };
+  const { files } = panel(on, {
+    "api/001.json": stored("001", old),
+    "api/002.json": stored("002", { ...old, resolved: true }),
+    "api/003.json": stored("003", { ...old, state: "done" }),
+  });
+  on("session.start", (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }));
+  on("command.register", () => ({ value: { command: "reports" } }));
+  on("tool.register", (_: unknown, e: { name: string }) => ({ value: { tool: `mcp__relay-view__${e.name}` } }));
+  await $.session.start({ cwd: "/x", surface: "terminal", isInteractive: true });
+  expect([...files.keys()].filter((path) => path.includes("/api/0")).map((path) => path.slice(-8))).toEqual(["001.json", "003.json"]);
 });
 
 const starter = (on: any, answer?: string) => {

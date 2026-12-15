@@ -7,9 +7,9 @@
     "display": {
       "type": "string",
       "title": "Worker reports",
-      "description": "panel: reports queue in a side panel with a reply field and a Continue button, and never reach the relay model. reply: each report becomes the relay's own reply, word for word, without a model call. row: the report is drawn in full where it arrives and the relay model takes a short turn. retype: the relay model repeats the report, a fallback that can lose detail.",
-      "options": ["panel", "reply", "row", "retype"],
-      "default": "panel"
+      "description": "reply: each report becomes the relay's own reply, word for word, without a model call. panel: reports stay out of the chat and the relay model, and are read in the reports panel. The panel's board works in every mode. row: the report is drawn in full where it arrives and the relay model takes a short turn. retype: the relay model repeats the report, a fallback that can lose detail.",
+      "options": ["reply", "panel", "row", "retype"],
+      "default": "reply"
     },
     "confirm": {
       "type": "string",
