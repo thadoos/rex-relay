@@ -110,6 +110,7 @@ type Session = {
   isRemote: boolean;
   writing: Promise<unknown>;
   lastRead?: { at: number; ids: Map<string, string[]> };
+  unviewed?: string[];
 };
 
 async function refresh($: EngineInterface, session: Session) {
@@ -153,6 +154,10 @@ async function show($: EngineInterface, change: Partial<View>) {
   await update($, failure, () => "");
   await update($, view, (held) => ({ ...held, ...change }));
   await $.ui.scroll({ to: "start", in: PANE }).catch(() => undefined);
+}
+
+async function markCatchUpSeen($: EngineInterface, session: Session, names: string[]) {
+  for (const name of names) await markSeen($, session, name, session.lastRead?.ids.get(name) ?? []);
 }
 
 async function openWorker($: EngineInterface, session: Session, name: string) {
@@ -306,8 +311,13 @@ export const register: Register = (on, options) => {
     const workers = await refresh($, session);
     if (name && !workers.some((worker) => worker.name === name)) return { text: `No reports from ${name}.` };
     await open($, session, true);
+    const unviewed = session.unviewed;
+    session.unviewed = undefined;
     if (name) await openWorker($, session, name);
-    else await show($, { screen: "board" });
+    else if (unviewed) {
+      await show($, { screen: "catchup", section: 0 });
+      await markCatchUpSeen($, session, unviewed);
+    } else await show($, { screen: "board" });
     return {};
   });
 
@@ -352,14 +362,21 @@ export const register: Register = (on, options) => {
     if (!sections.length) return { deny: "No section names a worker with reports." };
     const inChat = "The user cannot see the panel now. Write the catch-up as your reply instead.";
     if (session.isRemote) return { result: inChat };
-    await open($, session, true).catch(() => {
-      session.isPlaced = false;
-    });
-    if (!session.isPlaced) return { result: inChat };
     const at = session.lastRead?.at ?? (await $.clock.now());
     await update($, catchUp, () => ({ at, sections }));
     await show($, { screen: "catchup", section: 0 });
-    for (const section of sections) await markSeen($, session, section.worker, session.lastRead?.ids.get(section.worker) ?? []);
+    const isShown = await open($, session, true).then(
+      () => true,
+      () => false,
+    );
+    if (!isShown) return { result: inChat };
+    const names = sections.map((section) => section.worker);
+    if (!session.isPlaced) {
+      session.unviewed = names;
+      return { result: "Saved, but the terminal is too narrow for the panel to open by itself. Tell the user to type /reports to see it. Do not write the catch-up in chat." };
+    }
+    session.unviewed = undefined;
+    await markCatchUpSeen($, session, names);
     return { result: "Shown in the reports panel. Do not repeat it in chat; say only that it is there." };
   });
 

@@ -34,7 +34,7 @@ Worker reports:
 Catching the user up:
 - When the user asks what they have not addressed or what they are behind on, for one worker or all, call open_reports, then show_catch_up with one section per worker.
 - In each section put open questions first, say everything once, and keep every question that is still open. Do not add advice or answer the questions.
-- If show_catch_up says the user cannot see the panel, write the same catch-up as your reply.
+- Follow what show_catch_up returns: it either shows the panel, asks you to tell the user to type /reports, or asks you to write the same catch-up as your reply.
 - When the user asks to clear or dismiss a worker's reports, use clear_reports. Never otherwise.
 
 Approvals:

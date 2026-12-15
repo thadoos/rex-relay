@@ -328,9 +328,15 @@ test("a catch-up asked remotely is answered in chat", async ($, on) => {
   expect((await catchUpOn($)).result).toContain("as your reply");
 });
 
-test("a catch-up with no room for the panel is answered in chat", async ($, on) => {
-  panel(on, API, { isPlaced: false });
-  expect((await catchUpOn($)).result).toContain("as your reply");
+test("a catch-up with no room for the panel waits for /reports", async ($, on) => {
+  const { note } = panel(on, API, { isPlaced: false });
+  await openReports($, "api");
+  expect((await catchUpOn($)).result).toContain("type /reports");
+  expect(note("api")).toBeNull();
+  await $.command.run({ command: "reports", args: "", origin: { kind: "composer" }, presentation: { inPanel: false } } as any);
+  const ui = await mountPane($);
+  expect(await body(ui)).toBe("Both questions");
+  expect(note("api").seen).toEqual(["001", "002"]);
 });
 
 test("clearing by request asks first", async ($, on) => {
