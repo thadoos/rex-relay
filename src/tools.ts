@@ -6,7 +6,7 @@ import type { Claude, LiveSession } from "./claude.ts";
 import { hasChildren as realHasChildren, isMissingSession, type Rex, type SessionRef, type SessionRequest, type Side } from "./rex.ts";
 import { defaultsFile, panesFile, reposFile, workersFile } from "./paths.ts";
 import { loadDefaults, settingsError, settingsLabel, type Effort } from "./worker-settings.ts";
-import { HIDDEN_CHARS, loadRegistry, NAME_PATTERN, planAdd, planCommand, resolveRepoPath, setCommand, updateRegistry } from "./registry.ts";
+import { cleanDesc, HIDDEN_CHARS, loadRegistry, NAME_PATTERN, planAdd, planCommand, resolveRepoPath, setCommand, setDesc, updateRegistry } from "./registry.ts";
 import { loadWorkers, saveWorkers, type Workers } from "./workers.ts";
 import { loadPanes, savePanes, type OpenedPanes } from "./panes.ts";
 import { nextName } from "./store.ts";
@@ -276,6 +276,18 @@ export function makeTools(deps: ToolDeps) {
         const again = planAdd(reg, { ...req, path, name: plan.name });
         if ("error" in again) return { reg, result: `${again.error} Nothing registered.` };
         return { reg: { ...reg, [again.name]: again.repo }, result: `registered ${again.name} -> ${path}` };
+      });
+    }),
+
+    setRepoDesc: serial(async (req: { repo: string; desc: string }) => {
+      const { repo } = req;
+      const current = loadRegistry(registryPath)[repo];
+      if (!current) return `${repo} is not registered. Nothing changed.`;
+      const lines = ["Change this repo's description?", `Name: ${repo}`, `Old description: ${current.desc ?? "(none)"}`, `New description: ${cleanDesc(req.desc) ?? "(none)"}`];
+      if (!(await deps.confirm(lines.join("\n")))) return `The user did not confirm. The description of ${repo} was not changed.`;
+      return updateRegistry(registryPath, (reg) => {
+        if (!reg[repo]) return { reg, result: `${repo} is not registered. Nothing changed.` };
+        return { reg: setDesc(reg, repo, req.desc), result: `updated ${repo} description` };
       });
     }),
 

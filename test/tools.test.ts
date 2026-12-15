@@ -430,6 +430,50 @@ test("addRepo flattens a description that tries to fake extra pop-up lines", asy
   assert.equal(loadRegistry(join(home, "repos.json")).site.desc, "site Path: /evil x");
 });
 
+test("setRepoDesc changes the description after the confirmation is accepted", async () => {
+  const { tools, home, prompts } = setup({ confirm: true });
+  assert.match(await tools.setRepoDesc({ repo: "api", desc: "Backend" }), /updated api description/);
+  assert.match(prompts[0], /^Name: api$/m);
+  assert.match(prompts[0], /^Old description: The API$/m);
+  assert.match(prompts[0], /^New description: Backend$/m);
+  assert.equal(loadRegistry(join(home, "repos.json")).api.desc, "Backend");
+});
+
+test("setRepoDesc reports an unknown repo without asking", async () => {
+  const { tools, prompts } = setup({ confirm: true });
+  assert.match(await tools.setRepoDesc({ repo: "ghost", desc: "x" }), /ghost is not registered\. Nothing changed/);
+  assert.equal(prompts.length, 0);
+});
+
+test("setRepoDesc leaves the registry unchanged when declined", async () => {
+  const { tools, home } = setup({ confirm: false });
+  const before = loadRegistry(join(home, "repos.json"));
+  assert.match(await tools.setRepoDesc({ repo: "api", desc: "Backend" }), /not changed/);
+  assert.deepEqual(loadRegistry(join(home, "repos.json")), before);
+});
+
+test("setRepoDesc keeps commands, model and effort", async () => {
+  const { tools, home } = setup({ confirm: true });
+  saveRegistry(join(home, "repos.json"), { api: { path: "/code/api", desc: "Old", commands: { dev: "npm run dev" }, model: "opus", effort: "high" } });
+  await tools.setRepoDesc({ repo: "api", desc: "New" });
+  assert.deepEqual(loadRegistry(join(home, "repos.json")).api, { path: "/code/api", desc: "New", commands: { dev: "npm run dev" }, model: "opus", effort: "high" });
+});
+
+test("setRepoDesc clears the description with an empty string", async () => {
+  const { tools, home, prompts } = setup({ confirm: true });
+  await tools.setRepoDesc({ repo: "api", desc: "" });
+  assert.match(prompts[0], /^New description: \(none\)$/m);
+  assert.equal(loadRegistry(join(home, "repos.json")).api.desc, undefined);
+  assert.deepEqual(loadRegistry(join(home, "repos.json")).api.commands, { dev: "npm run dev" });
+});
+
+test("setRepoDesc flattens a description that tries to fake extra pop-up lines", async () => {
+  const { tools, home, prompts } = setup({ confirm: true });
+  await tools.setRepoDesc({ repo: "api", desc: "api\nName: evil\tx" });
+  assert.equal(prompts[0].match(/^Name:/gm)?.length, 1);
+  assert.equal(loadRegistry(join(home, "repos.json")).api.desc, "api Name: evil x");
+});
+
 test("start passes model and effort to the worker before the instruction", async () => {
   const { tools, windows } = setup();
   const out = await tools.start({ repo: "api", instruction: "hi", model: "opus", effort: "high" });

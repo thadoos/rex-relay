@@ -42,11 +42,11 @@ const connect = async (answer?: ElicitResult) => {
   return { client, call, home };
 };
 
-test("the server exposes exactly the fifteen relay tools", async () => {
+test("the server exposes exactly the sixteen relay tools", async () => {
   const { client } = await connect();
   const names = (await client.listTools()).tools.map((t) => t.name).sort();
   assert.deepEqual(names, [
-    "add_repo", "close_pane", "focus", "logs", "open_pane", "own_tab", "panes", "place", "repos", "sessions", "show_all", "start", "stop", "swap", "zoom",
+    "add_repo", "close_pane", "focus", "logs", "open_pane", "own_tab", "panes", "place", "repos", "sessions", "set_repo_desc", "show_all", "start", "stop", "swap", "zoom",
   ]);
 });
 
@@ -89,6 +89,45 @@ test("add_repo without pop-up support registers nothing and says to use relay-re
   const out = await call("add_repo", { path: tmpdir(), name: "web" });
   assert.match(out.text, /relay-repos/);
   assert.equal(loadRegistry(join(home, "repos.json")).web, undefined);
+});
+
+test("set_repo_desc changes nothing when the pop-up is declined", async () => {
+  const { call, home } = await connect({ action: "decline" });
+  const out = await call("set_repo_desc", { repo: "api", desc: "New" });
+  assert.match(out.text, /not changed/);
+  assert.equal(loadRegistry(join(home, "repos.json")).api.desc, undefined);
+});
+
+test("set_repo_desc saves when the pop-up is accepted, and the pop-up asks for no fields", async () => {
+  let schema: unknown;
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "relay-srv-")));
+  saveRegistry(join(home, "repos.json"), { api: { path: "/code/api" } });
+  const server = createRelayServer({ rex, claude: { live: async () => [] }, home });
+  const client = new Client({ name: "test", version: "0" }, { capabilities: { elicitation: {} } });
+  client.setRequestHandler(ElicitRequestSchema, async (req) => {
+    schema = "requestedSchema" in req.params ? req.params.requestedSchema : undefined;
+    return { action: "accept", content: {} };
+  });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(a), client.connect(b)]);
+  await client.callTool({ name: "set_repo_desc", arguments: { repo: "api", desc: "New" } });
+  assert.deepEqual(schema, { type: "object", properties: {} });
+  assert.equal(loadRegistry(join(home, "repos.json")).api.desc, "New");
+});
+
+test("set_repo_desc changes nothing when the pop-up is cancelled", async () => {
+  const { call, home } = await connect({ action: "cancel" });
+  await call("set_repo_desc", { repo: "api", desc: "New" });
+  assert.equal(loadRegistry(join(home, "repos.json")).api.desc, undefined);
+});
+
+test("set_repo_desc without pop-up support changes nothing", async () => {
+  const { call, home } = await connect();
+  const out = await call("set_repo_desc", { repo: "api", desc: "New" });
+  assert.equal(out.isError, true);
+  assert.match(out.text, /nothing was changed/);
+  assert.match(out.text, /relay-repos desc/);
+  assert.equal(loadRegistry(join(home, "repos.json")).api.desc, undefined);
 });
 
 test("a failing handler returns an error result instead of crashing", async () => {

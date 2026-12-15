@@ -20,7 +20,7 @@ export function createRelayServer(deps: ServerDeps): McpServer {
 
   const confirm = async (message: string): Promise<boolean> => {
     if (!server.server.getClientCapabilities()?.elicitation) {
-      throw new Error("This Claude Code session cannot show confirmation pop-ups. Nothing registered. Ask the user to run relay-repos add instead.");
+      throw new Error("This Claude Code session cannot show confirmation pop-ups, so nothing was changed. The user can make the change with the relay-repos CLI (relay-repos add / relay-repos desc).");
     }
     const r = await server.server.elicitInput({ message, requestedSchema: { type: "object", properties: {} } });
     return r.action === "accept";
@@ -60,6 +60,17 @@ export function createRelayServer(deps: ServerDeps): McpServer {
       },
     },
     guarded((a: { path: string; name?: string; desc?: string }) => tools.addRepo(a)),
+  );
+  server.registerTool(
+    "set_repo_desc",
+    {
+      description: "Set or clear the description of an already registered repo after the user confirms in a pop-up. Use only when the user asks.",
+      inputSchema: {
+        repo: z.string().describe("Registered repo name"),
+        desc: z.string().describe("New description; an empty string clears it"),
+      },
+    },
+    guarded((a: { repo: string; desc: string }) => tools.setRepoDesc(a)),
   );
   server.registerTool(
     "start",

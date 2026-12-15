@@ -57,6 +57,7 @@ All under `~/.claude/relay/` unless noted.
 
 - `repos()` - list registry with descriptions.
 - `add_repo(path, name?, desc?)` - same rules as `relay-repos add`. Before writing, the server asks me to confirm through an MCP elicitation dialog showing the resolved path, name and description. Only a human answer in that dialog registers; decline or no answer registers nothing. If this Claude Code version does not support elicitation (checked in the spike), the tool is not built and `relay-repos` stays the only way.
+- `set_repo_desc(repo, desc)` - same rules as `relay-repos desc`; an empty `desc` clears it. Refuses an unregistered repo. Before writing, the server asks me to confirm through an elicitation dialog showing the name and the old and new description. Decline or no answer changes nothing. Commands, model and effort are kept.
 - `start(repo, instruction)` - refuse unknown repo. Worker name = repo name, else `<repo>-2`, `-3`... (first free among live workers). Open a tab in the repo's Rex session (see Rex sessions), label = worker name, cwd = repo path, command: `claude --name <worker> --plugin-dir mods/worker --settings <env> --append-system-prompt <report-back rule> -- <instruction>`. Instruction is passed as one argv element after `--`, so it is verbatim and cannot be read as a flag. Report-back rule: replies are forwarded automatically, so never send them to `me` with SendMessage. Returns the worker name, its tab and Rex session.
 - `sessions()` - live workers from `workers.json` with each one's starting instruction, joined by name with `claude agents --json` (`status`, `state`, `waitingFor`). Drops entries whose pane is in no Rex session. Shows "waiting for permission - open tab <name>" when relevant.
 - `logs(worker, lines=100)` - `rex capture --trim` of the worker's tab, last N lines. Refuses names not in `workers.json`.
@@ -94,7 +95,7 @@ All under `~/.claude/relay/` unless noted.
 - Pick the repo from my words and the repo descriptions. If two repos could match, ask.
 - Routing: no worker in that repo -> start one. One worker -> send to it (a busy worker picks it up between steps). Several -> ask which, unless I named it. Start an extra worker only when I say so ("new", "separately", "in parallel").
 - Say where each message went in one line, e.g. `-> latex-editor`.
-- Stop workers only when I ask. Register a repo only when I ask, and only through `add_repo`.
+- Stop workers only when I ask. Register a repo only when I ask, and only through `add_repo`. Change a repo's description only when I ask, and only through `set_repo_desc`.
 - Forward my messages to workers verbatim with SendMessage.
 - Never repeat worker reports; `mods/relay` shows them. Add only a question I need to answer.
 - Never approve anything; when a worker waits on a prompt, tell me which tab.

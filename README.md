@@ -105,7 +105,7 @@ relay-repos defaults [--repo <repo>] [--model <model>] [--effort <level>] [--cle
 - `add` defaults to the current folder and registers the git root if there is one.
 - In `rm`, `desc` and `cmd`, the repo defaults to the current folder's. `defaults` without `--repo` applies to all repos.
 - Quote `<text>` and `<command>` if they contain spaces.
-- A good `--desc` helps the relay pick the right repo.
+- A good `--desc` helps the relay pick the right repo. You can also ask the relay to change or clear a repo's description; it asks you to confirm in a pop-up (`set_repo_desc`).
 - Saved commands are one line, up to 300 characters.
 - `defaults` with no options shows the current defaults.
 
