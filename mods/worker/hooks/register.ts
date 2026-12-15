@@ -74,7 +74,7 @@ async function safely($: EngineInterface, action: () => Promise<unknown>) {
   }
 }
 
-async function recordTurn($: EngineInterface, state: State, who: Identity, title: string | undefined, reason: string, answer: string, parts: string[]) {
+async function recordTurn($: EngineInterface, state: State, who: Identity, title: string | undefined, reason: string, hasText: boolean, parts: string[]) {
   const said = state.said.splice(0);
   const dir = await reportsDir($, who.relay, who.worker);
   if (reason === "error" || reason === "refusal") {
@@ -86,7 +86,7 @@ async function recordTurn($: EngineInterface, state: State, who: Identity, title
     await record($, state, who, { title, parts, state: "done", summary: "interrupted" });
     return;
   }
-  if (answer.trim() === "" && !said.length) {
+  if (!hasText && !said.length) {
     await record($, state, who, { title, parts, state: "done", summary: "no reply" });
     return;
   }
@@ -167,9 +167,11 @@ export const register: Register = (on) => {
       e.reason === "error" ? await errorText($)
       : e.reason === "refusal" ? [e.refusal.category, e.refusal.explanation].filter(Boolean).join(": ")
       : undefined;
-    const parts = turnParts(who.worker, { reason: e.reason, answer: e.answer, detail }, state.blocks.splice(0));
+    const blocks = state.blocks.splice(0);
+    const hasText = [e.answer, ...blocks].some((block) => block.trim() !== "");
+    const parts = turnParts(who.worker, { reason: e.reason, answer: e.answer, detail }, blocks);
     const title = await currentTitle($, state);
-    await safely($, () => recordTurn($, state, who, title, e.reason, e.answer, parts));
+    await safely($, () => recordTurn($, state, who, title, e.reason, hasText, parts));
     await safely($, async () => writeStatus($, await reportsDir($, who.relay, who.worker), false));
     await deliver($, who, title, parts);
     return result;

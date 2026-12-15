@@ -118,7 +118,7 @@ const disk = (on: any, initial: Record<string, string>) => {
   return { files, note };
 };
 
-const panel = (on: any, initial: Record<string, string> = {}, { isPlaced = true, isDelivered = true, answer = "" } = {}) => {
+const panel = (on: any, initial: Record<string, string> = {}, { isPlaced = true, isDelivered = true, answer = "", arriving = {} as Record<string, string> } = {}) => {
   const passed: string[] = [];
   const sent: { to: string; text: string }[] = [];
   const status: (string | undefined)[] = [];
@@ -148,6 +148,7 @@ const panel = (on: any, initial: Record<string, string> = {}, { isPlaced = true,
   on("tool.call", { tool: "AskUserQuestion" }, (_: unknown, e: { questions: { question: string }[] }) => {
     const question = e.questions[0]!.question;
     asked.push(question);
+    for (const [path, text] of Object.entries(arriving)) files.set(`${ROOT}/${path}`, text);
     return { result: { questions: e.questions, answers: { [question]: answer } } };
   });
   on("tool.call", { tool: "SendMessage" }, () => ({ result: "sent" }));
@@ -538,4 +539,35 @@ test("with confirmation off, a start runs without asking", { options: { confirm:
   await start($, "fix it");
   expect(asked).toEqual([]);
   expect(started.length).toBe(1);
+});
+
+test("Done keeps a reply that arrived while it was asking", async ($, on) => {
+  const { files } = panel(on, API, { answer: "Delete", arriving: { "api/003.json": stored("003") } });
+  await report($, "api");
+  const ui = await mountPane($);
+  await ui.press({ key: "row-api" });
+  await ui.press({ key: "done" });
+  expect([...files.keys()].filter((path) => path.includes("/api/0"))).toEqual([`${ROOT}/api/003.json`]);
+});
+
+test("a catch-up marks seen only what the relay read", async ($, on) => {
+  const { files, note } = panel(on, API);
+  await openReports($, "api");
+  files.set(`${ROOT}/api/003.json`, stored("003", { state: "done" }));
+  await catchUpOn($);
+  expect(note("api").seen).toEqual(["001", "002"]);
+});
+
+test("a stopped worker is off the board", async ($, on) => {
+  panel(on, { ...API, "api/stopped": "" });
+  const ui = await mountPane($);
+  await report($, "web");
+  expect(await ui.find({ key: "row-api" })).toBeUndefined();
+});
+
+test("a worker stuck working for a day is no longer shown as working", async ($, on) => {
+  panel(on, { ...API, "api/status.json": JSON.stringify({ working: true, at: 0 }), "gone/status.json": JSON.stringify({ working: true, at: 0 }) });
+  await report($, "web");
+  const ui = await mountPane($);
+  expect(await ui.find({ key: "row-gone" })).toBeUndefined();
 });

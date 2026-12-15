@@ -1,7 +1,7 @@
 import { atom, read, update } from "claude-code";
 import type { EngineInterface, PromptSubmitAttachment, Register } from "claude-code";
 import { attachmentsDir, contextFor, expired, fileNameFor, withoutAttachmentLines } from "./attachments";
-import { deleteWorker, loadWorkers, sweepReports, writeNote } from "./files";
+import { deleteReports, loadWorkers, sweepReports, writeNote } from "./files";
 import { drawable, drawPanel, HOME_VIEW, type Actions, type CatchUp, type View } from "./panel";
 import { boardRows, describeWorker, isOpen, pendingReports, startingReport, type Worker } from "./reports";
 
@@ -109,6 +109,7 @@ type Session = {
   isPlaced: boolean;
   isRemote: boolean;
   writing: Promise<unknown>;
+  lastRead?: { at: number; ids: Map<string, string[]> };
 };
 
 async function refresh($: EngineInterface, session: Session) {
@@ -156,10 +157,10 @@ async function show($: EngineInterface, change: Partial<View>) {
 
 async function openWorker($: EngineInterface, session: Session, name: string) {
   const worker = (await refresh($, session)).find((one) => one.name === name);
-  const report = worker && startingReport(worker);
-  if (!worker || !report) return show($, { screen: "board" });
-  await show($, { screen: "worker", worker: name, report: report.id });
-  await markSeen($, session, name, [report.id]);
+  if (!worker) return show($, { screen: "board" });
+  const report = startingReport(worker);
+  await show($, { screen: "worker", worker: name, report: report?.id ?? "" });
+  if (report) await markSeen($, session, name, [report.id]);
 }
 
 async function page($: EngineInterface, session: Session, step: number) {
@@ -213,16 +214,17 @@ async function send($: EngineInterface, session: Session, name: string, message:
   }
 }
 
-async function clear($: EngineInterface, session: Session, name: string) {
-  await deleteWorker($, name);
+async function clear($: EngineInterface, session: Session, name: string, ids: string[]) {
+  await deleteReports($, name, ids);
   session.drafts.delete(name);
   await refresh($, session);
 }
 
 async function done($: EngineInterface, session: Session, name: string) {
-  const unanswered = (await refresh($, session)).find((one) => one.name === name)?.reports.filter(isOpen).length ?? 0;
+  const reports = (await refresh($, session)).find((one) => one.name === name)?.reports ?? [];
+  const unanswered = reports.filter(isOpen).length;
   if (unanswered && !(await confirmed($, `${name} still has ${unanswered} unanswered. Delete all its reports?`, "Delete"))) return;
-  await clear($, session, name);
+  await clear($, session, name, reports.map((report) => report.id));
   await show($, { screen: "board" });
 }
 
@@ -337,6 +339,8 @@ export const register: Register = (on, options) => {
   on("tool.run", { tool: OPEN_REPORTS }, async ($, e) => {
     const name = String(e.worker ?? "");
     const workers = (await refresh($, session)).filter((worker) => (name ? worker.name === name : worker.working || pendingReports(worker).length > 0));
+    const ids = new Map(workers.map((worker) => [worker.name, worker.reports.map((report) => report.id)]));
+    session.lastRead = { at: await $.clock.now(), ids };
     if (!workers.length) return { result: name ? `${name} has no reports.` : "Nothing is unaddressed." };
     return { result: workers.map(describeWorker).join("\n\n") };
   });
@@ -348,12 +352,14 @@ export const register: Register = (on, options) => {
     if (!sections.length) return { deny: "No section names a worker with reports." };
     const inChat = "The user cannot see the panel now. Write the catch-up as your reply instead.";
     if (session.isRemote) return { result: inChat };
-    await open($, session, true);
+    await open($, session, true).catch(() => {
+      session.isPlaced = false;
+    });
     if (!session.isPlaced) return { result: inChat };
-    const at = await $.clock.now();
+    const at = session.lastRead?.at ?? (await $.clock.now());
     await update($, catchUp, () => ({ at, sections }));
     await show($, { screen: "catchup", section: 0 });
-    for (const section of sections) await markSeen($, session, section.worker);
+    for (const section of sections) await markSeen($, session, section.worker, session.lastRead?.ids.get(section.worker) ?? []);
     return { result: "Shown in the reports panel. Do not repeat it in chat; say only that it is there." };
   });
 
@@ -364,7 +370,7 @@ export const register: Register = (on, options) => {
     const unanswered = worker.reports.filter(isOpen).length;
     const question = `Delete all reports from ${name}?${unanswered ? ` ${unanswered} still unanswered.` : ""}`;
     if (!(await confirmed($, question, "Delete"))) return { result: "The user did not confirm. Nothing was deleted." };
-    await clear($, session, name);
+    await clear($, session, name, worker.reports.map((report) => report.id));
     return { result: `Deleted the reports from ${name}.` };
   });
 

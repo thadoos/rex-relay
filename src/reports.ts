@@ -1,9 +1,18 @@
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 type Report = { id: string; state: string; summary: string; resolved: boolean };
 
 const NOT_REPORTS = new Set(["status.json", "relay.json"]);
+const STOPPED = "stopped";
+
+const reportFiles = (dir: string) => {
+  try {
+    return readdirSync(dir).filter((file) => file.endsWith(".json") && !NOT_REPORTS.has(file)).sort();
+  } catch {
+    return [];
+  }
+};
 
 const read = <T>(file: string): T | undefined => {
   try {
@@ -13,14 +22,12 @@ const read = <T>(file: string): T | undefined => {
   }
 };
 
-export const namesWithReports = (dir: string): string[] => (existsSync(dir) ? readdirSync(dir) : []);
+export const namesWithReports = (root: string): string[] =>
+  existsSync(root) ? readdirSync(root).filter((name) => reportFiles(join(root, name)).length > 0) : [];
 
 export function unaddressed(dir: string): string[] {
-  if (!existsSync(dir)) return [];
   const seen = new Set(read<{ seen?: string[] }>(join(dir, "relay.json"))?.seen);
-  return readdirSync(dir)
-    .filter((file) => file.endsWith(".json") && !NOT_REPORTS.has(file))
-    .sort()
+  return reportFiles(dir)
     .map((file) => read<Report>(join(dir, file)))
     .filter((report): report is Report => !!report && !report.resolved)
     .filter((report) => report.state !== "done" || !seen.has(report.id))
@@ -28,3 +35,14 @@ export function unaddressed(dir: string): string[] {
 }
 
 export const deleteReports = (dir: string): void => rmSync(dir, { recursive: true, force: true });
+
+export function markStopped(dir: string): void {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, STOPPED), "");
+}
+
+export const unmarkStopped = (dir: string): void => rmSync(join(dir, STOPPED), { force: true });
+
+export function deleteStoppedReports(dir: string): void {
+  for (const file of [...reportFiles(dir), ...NOT_REPORTS]) rmSync(join(dir, file), { force: true });
+}

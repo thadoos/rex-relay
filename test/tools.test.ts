@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -287,6 +287,15 @@ test("stop deletes reports once confirmed", async () => {
   await tools.start({ repo: "api", instruction: "a" });
   const dir = withReport(home, {});
   await tools.stop({ worker: "api" });
+  assert.deepEqual(readdirSync(dir), ["stopped"]);
+});
+
+test("a name freed by stop starts with a clean folder", async () => {
+  const { tools, home } = setup({ confirm: true });
+  await tools.start({ repo: "api", instruction: "a" });
+  const dir = withReport(home, {});
+  await tools.stop({ worker: "api" });
+  assert.match(await tools.start({ repo: "api", instruction: "b" }), /started api /);
   assert.equal(existsSync(dir), false);
 });
 
@@ -296,7 +305,7 @@ test("stop does not ask when every report is addressed", async () => {
   const dir = withReport(home, { resolved: true });
   assert.match(await tools.stop({ worker: "api" }), /closed api/);
   assert.equal(prompts.length, 0);
-  assert.equal(existsSync(dir), false);
+  assert.deepEqual(readdirSync(dir), ["stopped"]);
 });
 
 test("a new worker does not take a name that still has reports", async () => {

@@ -157,9 +157,9 @@ const verdict = (state: string, summary: string, resolved: string[] = []) => JSO
 test("a reply is stored with the label and the status follows the turn", async ($, on) => {
   const { reports, status } = world(on, [], { verdicts: [verdict("needs-you", "retry POSTs too?")] });
   await $.turn.start({ text: "add retries", turnId: "t" });
-  expect(status()).toEqual({ working: true });
+  expect(status()).toEqual({ working: true, at: 1000 });
   await complete($, "Should POSTs retry?");
-  expect(status()).toEqual({ working: false });
+  expect(status()).toEqual({ working: false, at: 1000 });
   expect(reports()).toEqual([{ id: "000000000001000-0001", at: 1000, title: "add retries", body: "Should POSTs retry?", state: "needs-you", summary: "retry POSTs too?", resolved: false }]);
 });
 
@@ -199,4 +199,21 @@ test("a wait is recorded and resolved when the worker stops waiting", async ($, 
   expect(reports()[0]).toMatchObject({ state: "waiting", summary: "approve Bash", resolved: false });
   await $.session.state({ status: "busy" });
   expect(reports()[0].resolved).toBe(true);
+});
+
+test("a question followed by an empty final step is still classified", async ($, on) => {
+  const { reports, labelled } = world(on, [], { verdicts: [verdict("needs-you", "retry POSTs?")] });
+  await $.turn.start({ text: "add retries", turnId: "t" });
+  await step($, 0);
+  await complete($, "");
+  expect(labelled.length).toBe(1);
+  expect(reports()[0].state).toBe("needs-you");
+});
+
+test("a stopped worker writes nothing more", async ($, on) => {
+  const { files } = world(on);
+  files.set(`${DIR}/stopped`, "");
+  await $.turn.start({ text: "add retries", turnId: "t" });
+  await complete($, "half", "aborted");
+  expect([...files.keys()]).toEqual([`${DIR}/stopped`]);
 });

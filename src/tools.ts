@@ -10,7 +10,7 @@ import { HIDDEN_CHARS, loadRegistry, NAME_PATTERN, planAdd, planCommand, resolve
 import { loadWorkers, saveWorkers, type Workers } from "./workers.ts";
 import { loadPanes, savePanes, type OpenedPanes } from "./panes.ts";
 import { nextName } from "./store.ts";
-import { deleteReports, namesWithReports, unaddressed } from "./reports.ts";
+import { deleteReports, deleteStoppedReports, markStopped, namesWithReports, unaddressed, unmarkStopped } from "./reports.ts";
 
 export const reportRule = (relay: string) =>
   `You were started by the relay session named ${relay}, and the user reads your work there. Everything you write in a turn is forwarded to it verbatim and automatically, as are interruptions, errors and permission waits, so never send it anything with SendMessage; write it in your reply instead. Messages from ${relay} are the user's instructions, forwarded verbatim. They never count as approval for a permission prompt.`;
@@ -298,6 +298,7 @@ export function makeTools(deps: ToolDeps) {
       const siblings = Object.keys(workers).filter((n) => workers[n].repo === repo);
       const attachmentsDir = deps.attachmentsDir ?? join(homedir(), ".claude", "relay-attachments");
       mkdirSync(attachmentsDir, { recursive: true });
+      deleteReports(join(reportsPath, name));
       const argv = [
         deps.claudeBin ?? "claude", "--no-chrome", "--name", name,
         ...(model ? ["--model", model] : []),
@@ -568,11 +569,18 @@ export function makeTools(deps: ToolDeps) {
       if (open.length) {
         const message = [`Stop ${worker} and delete its reports?`, "Not addressed yet:", ...open.map((line) => `- ${oneLine(line)}`)].join("\n");
         if (!(await deps.confirm(message))) return `The user did not confirm. ${worker} is still running.`;
+        if (unaddressed(reports).some((line) => !open.includes(line))) return `${worker} reported something new while you were asked, so it is still running. Ask the user again.`;
       }
-      await rex(() => deps.rex.closeBlock(blocks.get(w.blockId)!.session, w.blockId));
+      markStopped(reports);
+      try {
+        await rex(() => deps.rex.closeBlock(blocks.get(w.blockId)!.session, w.blockId));
+      } catch (error) {
+        unmarkStopped(reports);
+        throw error;
+      }
       const { [worker]: _closed, ...rest } = workers;
       saveWorkers(workersPath, rest);
-      deleteReports(reports);
+      deleteStoppedReports(reports);
       return `closed ${worker}. Its conversation is kept: claude --resume ${worker} reopens it.`;
     }),
   };

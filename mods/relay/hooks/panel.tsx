@@ -90,6 +90,18 @@ export function drawPanel({ Box, Text, Markdown, Input, Button }: ElementTable, 
     }
   }
 
+  if (view.screen === "worker" && workers.some((one) => one.name === view.worker)) {
+    return (
+      <Box flexDirection="column">
+        <Text dimColor>{`No replies from ${view.worker} yet.`}</Text>
+        <Box flexDirection="row" gap={1}>
+          <Button key="back" label="Back" hotkey="b" onPress={() => actions.back()} />
+          <Button key="done" label={`Done with ${view.worker}`} onPress={() => actions.done(view.worker)} />
+        </Box>
+      </Box>
+    );
+  }
+
   const rows = boardRows(workers);
   const shown = view.showAll ? rows : rows.filter((row) => row.status !== "quiet");
   return (

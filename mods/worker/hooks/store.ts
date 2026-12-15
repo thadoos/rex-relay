@@ -11,12 +11,18 @@ export async function reportsDir($: EngineInterface, relay: string, worker: stri
 
 export const newReportId = (at: number, sequence: number) => `${String(at).padStart(15, "0")}-${String(sequence).padStart(4, "0")}`;
 
+async function isStopped($: EngineInterface, dir: string): Promise<boolean> {
+  return (await $.fs.list(dir).catch(() => [])).some((entry) => entry.name === "stopped");
+}
+
 export async function writeReport($: EngineInterface, dir: string, report: Report): Promise<void> {
+  if (await isStopped($, dir)) return;
   await $.fs.write(`${dir}/${report.id}.json`, JSON.stringify(report));
 }
 
 export async function writeStatus($: EngineInterface, dir: string, working: boolean): Promise<void> {
-  await $.fs.write(`${dir}/status.json`, JSON.stringify({ working }));
+  if (await isStopped($, dir)) return;
+  await $.fs.write(`${dir}/status.json`, JSON.stringify({ working, at: await $.clock.now() }));
 }
 
 export async function loadReports($: EngineInterface, dir: string): Promise<Report[]> {
