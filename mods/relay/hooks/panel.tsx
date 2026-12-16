@@ -35,7 +35,7 @@ export function drawPanel({ Box, Text, Markdown, Input, Button }: ElementTable, 
         label={`Reply to ${name}`}
         placeholder="Answers everything queued"
         submitLabel="send"
-        rows={2}
+        rows={8}
         value={model.draft(name)}
         onInput={(text) => actions.draft(name, text)}
         onSubmit={(text) => actions.send(name, text)}
