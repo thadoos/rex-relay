@@ -30,9 +30,9 @@ export function drawPanel({ Box, Text, Markdown, Input, Button }: ElementTable, 
   const replyTo = (name: string) => (
     <Box flexDirection="column">
       {model.error !== "" && <Text color="red">{model.error}</Text>}
+      <Text bold>{`Reply to ${name}:`}</Text>
       <Input
         key={model.inputKey}
-        label={`Reply to ${name}`}
         placeholder="Answers everything queued"
         submitLabel="send"
         rows={8}
