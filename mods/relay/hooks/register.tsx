@@ -30,7 +30,7 @@ const POLL_MS = 3000;
 const TYPED_KEPT = 5;
 const FILE_NOT_SHARED = "Only files a worker shared can be sent, and only unchanged. Do not retry.";
 const filesRequest = (paths: readonly string[]) =>
-  `[relay view] The user is on their phone and cannot see these files. Call SendUserFile once with these files, status "normal" and display "render":\n${paths.join("\n")}`;
+  `[relay view] The user cannot see these files yet. Call SendUserFile once with these files, status "normal" and display "render":\n${paths.join("\n")}`;
 
 const board = atom({ plugin: "relay-view", key: "board" } as const, [] as Worker[], { shape: "board-1" });
 const view = atom({ plugin: "relay-view", key: "view" } as const, HOME_VIEW, { shape: "view-2" });
@@ -319,12 +319,11 @@ export const register: Register = (on, options) => {
     const isReport = e.agentId === undefined && e.origin.kind === "peer" && e.origin.plugin === "relay-worker";
     const header = isReport ? (HEADER.exec(unescapeTags(WRAPPER.exec(e.text)?.[1] ?? e.text))?.[1] ?? "") : "";
     const name = isReport ? SENDER_NAME.exec(e.text)?.[1] || HEADER_NAME.exec(header)?.[1] || "" : "";
-    const toSend =
-      isReport && session.isRemote
-        ? await sharedFiles($, name)
-            .then((shared) => shared.map(({ file }) => file).filter((file) => isListedIn(e.text, file.path)))
-            .catch(() => [])
-        : [];
+    const toSend = isReport
+      ? await sharedFiles($, name)
+          .then((shared) => shared.map(({ file }) => file).filter((file) => isListedIn(e.text, file.path)))
+          .catch(() => [])
+      : [];
     if (isReport) {
       const isStored = await remember($, session, name, SENDER_ADDRESS.exec(e.text)?.[1] ?? "").catch(() => false);
       if (isStored) {

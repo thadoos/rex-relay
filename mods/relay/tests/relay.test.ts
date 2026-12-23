@@ -665,23 +665,21 @@ const pictures = (on: any, initial: Record<string, string> = SHARED) => {
 
 const sendFile = ($: any, path: string) => $.tool.call({ tool: "SendUserFile", files: [path], status: "normal", display: "render" });
 
-test("a shared file is asked for when the user is on the phone", { options: { display: "reply" } }, async ($, on) => {
-  const { passed } = pictures(on);
-  await $.prompt.submit({ text: "show me", origin: { kind: "bridge" }, wait: false });
-  await report($, "api", PICTURE);
-  expect(passed[0]).toContain("Call SendUserFile once with these files");
-  expect(passed[0]).toContain(`display "render":\n${IMAGE}`);
-  expect(passed[0]).toContain(`Home\nAttached file: ${IMAGE}`);
-  expect(await step($)).toBe(`${REPORT}\n\nmodel`);
-});
-
-test("a shared file is not asked for at the desk", { options: { display: "reply" } }, async ($, on) => {
-  const { passed } = pictures(on);
-  await $.prompt.submit({ text: "show me", origin: { kind: "composer" }, wait: false });
-  await report($, "api", PICTURE);
-  expect(passed[0]).not.toContain("[relay view]");
-  expect(await step($)).toBe(`${PICTURE}\n\nmodel`);
-});
+for (const [label, kind] of [
+  ["from the phone", "bridge"],
+  ["at the desk", "composer"],
+  ["not yet given since a restart", undefined],
+] as const) {
+  test(`a shared file is asked for when the last prompt was ${label}`, { options: { display: "reply" } }, async ($, on) => {
+    const { passed } = pictures(on);
+    if (kind) await $.prompt.submit({ text: "show me", origin: { kind }, wait: false });
+    await report($, "api", PICTURE);
+    expect(passed[0]).toContain("Call SendUserFile once with these files");
+    expect(passed[0]).toContain(`display "render":\n${IMAGE}`);
+    expect(passed[0]).toContain(`Home\nAttached file: ${IMAGE}`);
+    expect(await step($)).toBe(`${REPORT}\n\nmodel`);
+  });
+}
 
 test("a path only written in report text is neither requested nor sendable", { options: { display: "reply" } }, async ($, on) => {
   const { passed, delivered } = pictures(on, { ...API, "api/003.json": stored("003", { body: PICTURE }) });

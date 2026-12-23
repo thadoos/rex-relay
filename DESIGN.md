@@ -90,7 +90,7 @@ All under `~/.claude/relay/` unless noted.
 - Files older than 7 days are deleted at relay start and after each save, with age taken from the timestamp in the name. Items that cannot be saved are reported to the user.
 - A worker's `share_file` checks the file's type by extension and content, refuses links and secret-looking names, asks for paths outside the project and temp folders, copies the file to the attachments folder and adds an `Attached file:` line to the report.
 - The report JSON records each shared file's path, size and mtime in `files`. `mods/relay` lists and sends only files in that record that are unchanged, never paths that only appear in report text.
-- When the last typed prompt came from Remote Control, `mods/relay` asks the relay model to call `SendUserFile`, and denies that tool for any other path.
+- When a report has shared files, `mods/relay` asks the relay model to call `SendUserFile`, and denies that tool for any other path. This does not depend on where the last prompt came from: a restart loses that, and the user may have moved to their phone since.
 - A mod's own `$.tool.call` uploads the file but the phone shows nothing (tested 2026-12-23 on 2.1.357), so the model has to make the call.
 - `shared_files` lists files from every stored report, finished ones included, so the relay can resend one after a restart.
 
