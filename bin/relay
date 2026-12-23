@@ -21,7 +21,7 @@ fi
 ' "$relay_root/mcp.json" "$relay_node" "$relay_root/src/main.ts"
 
 cd "${RELAY_CWD:-$relay_root}"
-exec "$claude_bin" --agent relay --name me --no-chrome \
+exec "$claude_bin" --agent relay --name me --no-chrome --remote-control \
   --mcp-config "$relay_root/mcp.json" --strict-mcp-config \
   --plugin-dir "$relay_root/mods/relay" \
   "$@"

@@ -34,7 +34,7 @@ ln -s "$PWD/bin/relay-repos" ~/.local/bin/relay-repos
 ## Quick start
 
 1. Register a repo: `relay-repos add ~/code/api`
-2. In a Rex tab, run `relay`. Extra arguments are passed to `claude`.
+2. In a Rex tab, run `relay`. Extra arguments are passed to `claude`. It starts with Remote Control on, so you can also open the session `me` in the Claude app on your phone.
 3. Trust the relay folder when asked (once).
 4. Ask for work: `in api, find out why the login test is flaky`. Confirm the start. The worker opens in its own tab. If Claude Code has never trusted that repo, answer the trust dialog there.
 5. Read its replies in the chat, or type `/reports`.
