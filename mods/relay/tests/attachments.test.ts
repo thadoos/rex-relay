@@ -1,5 +1,5 @@
 import { expect, test } from "claude-code/testing";
-import { contextFor, expired, fileNameFor, imagesIn, withoutAttachmentLines } from "../hooks/attachments";
+import { contextFor, expired, fileNameFor, isInFolder, isListedIn, withoutAttachmentLines } from "../hooks/attachments";
 
 const DAY = 86_400_000;
 const DIR = "/home/u/.claude/relay-attachments";
@@ -25,21 +25,24 @@ test("a generated name's time counts over the mtime", () => {
   const entries = [
     { name: `${8 * DAY}-1.png`, kind: "file", mtimeMs: 0 },
     { name: "0-1.png", kind: "file", mtimeMs: 8 * DAY },
+    { name: "0-2-shot.png", kind: "file", mtimeMs: 8 * DAY },
   ];
-  expect(expired(entries, 8 * DAY)).toEqual(["0-1.png"]);
+  expect(expired(entries, 8 * DAY)).toEqual(["0-1.png", "0-2-shot.png"]);
 });
 
-test("images named in the folder are found once each", () => {
-  const text = [
-    `Attached file: ${DIR}/5-0.png`,
-    `Attached file: ${DIR}/5-1.jpg`,
-    `Attached file: ${DIR}/5-0.png`,
-    `Attached file: ${DIR}/5-2.pdf`,
-    `Attached file: ${DIR}/../5-3.png`,
-    "Attached file: /tmp/5-4.png",
-    `Attached file: ${DIR}/5-5.png and more`,
-  ].join("\n");
-  expect(imagesIn(text, DIR)).toEqual([`${DIR}/5-0.png`, `${DIR}/5-1.jpg`]);
+test("only a path directly in the folder is in it", () => {
+  expect(isInFolder(`${DIR}/5-0-shot.png`, DIR)).toBe(true);
+  for (const path of [`${DIR}/../5-0.png`, `${DIR}/sub/5-0.png`, `${DIR}-other/5-0.png`, "/tmp/5-0.png"]) {
+    expect(isInFolder(path, DIR)).toBe(false);
+  }
+});
+
+test("a path is listed only on its own attachment line", () => {
+  const path = `${DIR}/5-0.png`;
+  expect(isListedIn(`look\nAttached file: ${path}\nbye`, path)).toBe(true);
+  for (const text of [path, `Attached file: ${path} and more`, `see Attached file: ${path}`]) {
+    expect(isListedIn(text, path)).toBe(false);
+  }
 });
 
 test("context lists saved paths and failures", () => {

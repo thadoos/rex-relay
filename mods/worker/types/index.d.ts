@@ -1,6 +1,6 @@
 declare module "claude-code" {
   interface McpToolInputs {
-    "mcp__relay-worker__share_image": { path: string; caption?: string };
+    "mcp__relay-worker__share_file": { path: string; caption?: string };
   }
 }
 

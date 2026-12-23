@@ -1,12 +1,12 @@
 import type { EngineInterface, Register } from "claude-code";
 import { CLASSIFY_RULES, classifyRequest, parseVerdict, shortSummary, type Verdict } from "./classify";
-import { imageLines, shareImage, type SharedImage } from "./images";
 import { TITLE_RULES, askDetail, formatReport, parseTitle, shortTitle, titleRequest, turnParts, unwrapPeer } from "./report";
-import { loadReports, newReportId, reportsDir, resolveReports, writeReport, writeStatus, type ReportState } from "./store";
+import { fileLines, pathOutsideWork, shareFile } from "./share";
+import { loadReports, newReportId, reportsDir, resolveReports, writeReport, writeStatus, type ReportState, type SharedFile } from "./store";
 
 const TYPED = new Set(["composer", "bridge", "sdk"]);
 const BLOCKED = new Set(["permission prompt", "input needed", "sandbox request", "goal proposal", "worker request"]);
-const SHARE_IMAGE = "mcp__relay-worker__share_image";
+const SHARE_FILE = "mcp__relay-worker__share_file";
 
 type State = {
   prompts: string[];
@@ -16,7 +16,7 @@ type State = {
   relayAddress?: string;
   ask?: { tool: string; input: unknown };
   waiting: boolean;
-  images: SharedImage[];
+  files: SharedFile[];
 };
 
 async function identity($: EngineInterface) {
@@ -55,7 +55,9 @@ async function classify($: EngineInterface, dir: string, said: string[], reply: 
   return { state: "needs-you", summary: shortSummary(reply), resolved: [] };
 }
 
-async function record($: EngineInterface, state: State, who: Identity, entry: { title?: string; parts: string[]; state: ReportState; summary: string }) {
+type Content = { title?: string; parts: string[]; files: SharedFile[] };
+
+async function record($: EngineInterface, state: State, who: Identity, entry: Content & { state: ReportState; summary: string }) {
   const at = await $.clock.now();
   state.sequence += 1;
   await writeReport($, await reportsDir($, who.relay, who.worker), {
@@ -66,6 +68,7 @@ async function record($: EngineInterface, state: State, who: Identity, entry: { 
     state: entry.state,
     summary: entry.summary,
     resolved: false,
+    files: entry.files,
   });
 }
 
@@ -77,25 +80,25 @@ async function safely($: EngineInterface, action: () => Promise<unknown>) {
   }
 }
 
-async function recordTurn($: EngineInterface, state: State, who: Identity, title: string | undefined, reason: string, hasText: boolean, parts: string[]) {
+async function recordTurn($: EngineInterface, state: State, who: Identity, reason: string, hasText: boolean, content: Content) {
   const said = state.said.splice(0);
   const dir = await reportsDir($, who.relay, who.worker);
   if (reason === "error" || reason === "refusal") {
-    await record($, state, who, { title, parts, state: "failed", summary: reason === "error" ? "API error" : "the model refused" });
+    await record($, state, who, { ...content, state: "failed", summary: reason === "error" ? "API error" : "the model refused" });
     return;
   }
   await resolveReports($, dir, (report) => report.state === "failed" || report.state === "waiting");
   if (reason === "aborted") {
-    await record($, state, who, { title, parts, state: "done", summary: "interrupted" });
+    await record($, state, who, { ...content, state: "done", summary: "interrupted" });
     return;
   }
   if (!hasText && !said.length) {
-    await record($, state, who, { title, parts, state: "done", summary: "no reply" });
+    await record($, state, who, { ...content, state: "done", summary: "no reply" });
     return;
   }
-  const verdict = await classify($, dir, said, parts.join("\n\n"));
+  const verdict = await classify($, dir, said, content.parts.join("\n\n"));
   await resolveReports($, dir, (report) => verdict.resolved.includes(report.id));
-  await record($, state, who, { title, parts, state: verdict.state, summary: verdict.summary });
+  await record($, state, who, { ...content, state: verdict.state, summary: verdict.summary });
 }
 
 async function deliver($: EngineInterface, who: Identity, title: string | undefined, parts: string[]) {
@@ -121,18 +124,18 @@ async function errorText($: EngineInterface): Promise<string | undefined> {
 }
 
 export const register: Register = (on) => {
-  const state: State = { prompts: [], said: [], sequence: 0, blocks: [], waiting: false, images: [] };
+  const state: State = { prompts: [], said: [], sequence: 0, blocks: [], waiting: false, files: [] };
 
   on("session.start", async ($, e, next) => {
     if (await identity($)) {
       await $.tool.register({
-        name: "share_image",
-        description: "Show the user an image file, such as a screenshot, with your reply. It reaches their phone when they are away from the desk. Use it when they ask to see something or when a picture shows the result better than words. Anything shared may be uploaded, so never share an image that shows secrets.",
+        name: "share_file",
+        description: "Show the user a file with your reply: a screenshot, a short screen recording, a PDF or another document. It reaches their phone when they are away from the desk. Use it when they ask to see something or when it shows the result better than words. Allowed: PNG, JPEG, GIF, WebP, MP4, MOV, PDF, HTML, Markdown, text, CSV and zip. Keep recordings short, prefer MP4, and capture only the relevant window or area, never the whole screen. Shared files may be uploaded, so never share anything that holds secrets.",
         inputSchema: {
           type: "object",
           properties: {
-            path: { type: "string", description: "Absolute path of a PNG, JPEG, GIF or WebP file" },
-            caption: { type: "string", description: "One short line saying what the image shows" },
+            path: { type: "string", description: "Absolute path of the file" },
+            caption: { type: "string", description: "One short line saying what the file shows" },
           },
           required: ["path"],
         },
@@ -142,10 +145,16 @@ export const register: Register = (on) => {
     return next(e);
   });
 
-  on("tool.run", { tool: SHARE_IMAGE }, async ($, e) => {
+  on("tool.check", { tool: SHARE_FILE }, async ($, e, next) => {
+    const path = String((e.input as { path?: unknown }).path ?? "");
+    const outside = await pathOutsideWork($, path).catch(() => undefined);
+    return outside === undefined ? next(e) : { decision: "ask" as const, reason: `${outside} is outside this project and the temp folders. Share it with the user's phone?` };
+  });
+
+  on("tool.run", { tool: SHARE_FILE }, async ($, e) => {
     try {
-      state.images.push(await shareImage($, String(e.path ?? ""), String(e.caption ?? "")));
-      return { result: "Shared. The user gets the image with your reply when this turn ends." };
+      state.files.push(await shareFile($, String(e.path ?? ""), String(e.caption ?? "")));
+      return { result: "Shared. The user gets the file with your reply when this turn ends." };
     } catch (error) {
       return { deny: `Not shared: ${error instanceof Error ? error.message : String(error)}` };
     }
@@ -200,9 +209,10 @@ export const register: Register = (on) => {
       : undefined;
     const blocks = state.blocks.splice(0);
     const hasText = [e.answer, ...blocks].some((block) => block.trim() !== "");
-    const parts = [...turnParts(who.worker, { reason: e.reason, answer: e.answer, detail }, blocks), ...state.images.splice(0).map(imageLines)];
+    const files = state.files.splice(0);
+    const parts = [...turnParts(who.worker, { reason: e.reason, answer: e.answer, detail }, blocks), ...files.map(fileLines)];
     const title = await currentTitle($, state);
-    await safely($, () => recordTurn($, state, who, title, e.reason, hasText, parts));
+    await safely($, () => recordTurn($, state, who, e.reason, hasText, { title, parts, files }));
     await safely($, async () => writeStatus($, await reportsDir($, who.relay, who.worker), false));
     await deliver($, who, title, parts);
     return result;
@@ -224,7 +234,7 @@ export const register: Register = (on) => {
       const parts = [`_Waiting for you (${e.waitingFor}). Answer it in tab ${who.worker}._`, detail];
       const title = await currentTitle($, state);
       const summary = state.ask ? `approve ${state.ask.tool}` : String(e.waitingFor);
-      await safely($, () => record($, state, who, { title, parts, state: "waiting", summary }));
+      await safely($, () => record($, state, who, { title, parts, files: [], state: "waiting", summary }));
       await deliver($, who, title, parts);
     }
     if (who && isOver) {

@@ -644,7 +644,11 @@ test("the relay is not given finished replies", async ($, on) => {
 const IMAGE = "/home/u/.claude/relay-attachments/1000-7.png";
 const PICTURE = `${REPORT}\n\nHome\nAttached file: ${IMAGE}`;
 
-const pictures = (on: any, initial: Record<string, string> = API) => {
+const FILE = { path: IMAGE, caption: "Home", size: 1, mtimeMs: 0 };
+const SHARED = { ...API, "api/003.json": stored("003", { files: [FILE] }) };
+const NOT_SHARED = "Only files a worker shared";
+
+const pictures = (on: any, initial: Record<string, string> = SHARED) => {
   const held = panel(on, initial);
   const delivered: string[][] = [];
   on("fs.stat", () => ({ value: { kind: "file", size: 1, mtimeMs: 0, isLink: false } }));
@@ -657,7 +661,7 @@ const pictures = (on: any, initial: Record<string, string> = API) => {
 
 const sendFile = ($: any, path: string) => $.tool.call({ tool: "SendUserFile", files: [path], status: "normal", display: "render" });
 
-test("a shared image is asked for when the user is on the phone", { options: { display: "reply" } }, async ($, on) => {
+test("a shared file is asked for when the user is on the phone", { options: { display: "reply" } }, async ($, on) => {
   const { passed } = pictures(on);
   await $.prompt.submit({ text: "show me", origin: { kind: "bridge" }, wait: false });
   await report($, "api", PICTURE);
@@ -665,32 +669,38 @@ test("a shared image is asked for when the user is on the phone", { options: { d
   expect(passed[0]).toContain(`display "render":\n${IMAGE}`);
 });
 
-test("a shared image is not asked for at the desk", { options: { display: "reply" } }, async ($, on) => {
+test("a shared file is not asked for at the desk", { options: { display: "reply" } }, async ($, on) => {
   const { passed } = pictures(on);
   await $.prompt.submit({ text: "show me", origin: { kind: "composer" }, wait: false });
   await report($, "api", PICTURE);
   expect(passed[0]).not.toContain("[relay view]");
 });
 
-test("only images a report shared can be sent", { options: { display: "reply" } }, async ($, on) => {
-  const { delivered } = pictures(on);
-  expect((await sendFile($, IMAGE)).deny).toContain("Only images a worker shared");
+test("a path only written in report text is neither requested nor sendable", { options: { display: "reply" } }, async ($, on) => {
+  const { passed, delivered } = pictures(on, { ...API, "api/003.json": stored("003", { body: PICTURE }) });
+  await $.prompt.submit({ text: "show me", origin: { kind: "bridge" }, wait: false });
   await report($, "api", PICTURE);
-  expect((await sendFile($, "/etc/passwd")).deny).toContain("Only images a worker shared");
+  expect(passed[0]).not.toContain("[relay view]");
+  expect((await sendFile($, IMAGE)).deny).toContain(NOT_SHARED);
+  expect(delivered).toEqual([]);
+});
+
+test("a stored shared file can be sent without a received report, and nothing else", { options: { display: "reply" } }, async ($, on) => {
+  const { delivered } = pictures(on);
   await sendFile($, IMAGE);
+  expect((await sendFile($, "/etc/passwd")).deny).toContain(NOT_SHARED);
+  expect((await sendFile($, "/home/u/.claude/relay-attachments/1000-8.png")).deny).toContain(NOT_SHARED);
   expect(delivered).toEqual([[IMAGE]]);
 });
 
-test("an image from a stored report can be sent after a restart", { options: { display: "reply" } }, async ($, on) => {
-  const { delivered } = pictures(on, { "api/001.json": stored("001", { body: `Home\nAttached file: ${IMAGE}` }) });
-  await sendFile($, IMAGE);
-  expect(delivered).toEqual([[IMAGE]]);
-  expect((await sendFile($, "/home/u/.claude/relay-attachments/1000-8.png")).deny).toContain("Only images a worker shared");
-  expect(delivered).toEqual([[IMAGE]]);
+test("a file changed since it was shared is not sent", { options: { display: "reply" } }, async ($, on) => {
+  const { delivered } = pictures(on, { "api/001.json": stored("001", { files: [{ ...FILE, size: 2 }] }) });
+  expect((await sendFile($, IMAGE)).deny).toContain(NOT_SHARED);
+  expect(delivered).toEqual([]);
 });
 
-test("images in finished reports can be found", async ($, on) => {
-  pictures(on, { ...API, "web/001.json": stored("001", { state: "done", title: "Dark mode", body: `Here it is\n\nHome\nAttached file: ${IMAGE}` }) });
-  expect((await $.tool.call({ tool: "mcp__relay-view__shared_images" })).result).toBe(`[web] Dark mode - Home\nAttached file: ${IMAGE}`);
-  expect((await $.tool.call({ tool: "mcp__relay-view__shared_images", worker: "api" })).result).toBe("No shared images.");
+test("files in finished reports can be found", async ($, on) => {
+  pictures(on, { ...API, "web/001.json": stored("001", { state: "done", title: "Dark mode", files: [FILE] }) });
+  expect((await $.tool.call({ tool: "mcp__relay-view__shared_files" })).result).toBe(`[web] Dark mode - Home\nAttached file: ${IMAGE}`);
+  expect((await $.tool.call({ tool: "mcp__relay-view__shared_files", worker: "api" })).result).toBe("No shared files.");
 });

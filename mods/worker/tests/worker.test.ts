@@ -160,7 +160,7 @@ test("a reply is stored with the label and the status follows the turn", async (
   expect(status()).toEqual({ working: true, at: 1000 });
   await complete($, "Should POSTs retry?");
   expect(status()).toEqual({ working: false, at: 1000 });
-  expect(reports()).toEqual([{ id: "000000000001000-0001", at: 1000, title: "add retries", body: "Should POSTs retry?", state: "needs-you", summary: "retry POSTs too?", resolved: false }]);
+  expect(reports()).toEqual([{ id: "000000000001000-0001", at: 1000, title: "add retries", body: "Should POSTs retry?", state: "needs-you", summary: "retry POSTs too?", resolved: false, files: [] }]);
 });
 
 test("a garbled label means the reply needs the user and resolves nothing", async ($, on) => {
@@ -210,10 +210,19 @@ test("a question followed by an empty final step is still classified", async ($,
   expect(reports()[0].state).toBe("needs-you");
 });
 
+const PNG = "iVBORw0KGgoAAAAN";
+const TEXT = "aGVsbG8gd29ybGQh";
+
 const sharing = (on: any, bytes: string) => {
   const held = world(on, [], { bytes });
   const copied: { from: string; to: string }[] = [];
-  on("fs.stat", (_: unknown, e: { path: string }) => ({ value: { kind: "file", size: 1, mtimeMs: 0, isLink: false, realPath: e.path } }));
+  on("session.cwd", () => ({ value: "/work" }));
+  on("tool.check", () => ({ decision: "allow" }));
+  on("fs.stat", (_: unknown, e: { path: string }) => {
+    const isLink = e.path.endsWith("link.png");
+    const realPath = e.path.startsWith("/") ? e.path : `/work/${e.path}`;
+    return { value: { kind: isLink ? "other" : "file", size: 1, mtimeMs: 5, isLink, realPath } };
+  });
   on("fs.copy", (_: unknown, e: { from: string; to: string }) => {
     copied.push(e);
     return { value: undefined };
@@ -221,25 +230,45 @@ const sharing = (on: any, bytes: string) => {
   return { ...held, copied };
 };
 
-const share = ($: any) => $.tool.call({ tool: "mcp__relay-worker__share_image", path: "/tmp/shot.png", caption: "Home" });
+const share = ($: any, path = "/tmp/shot.png") => $.tool.call({ tool: "mcp__relay-worker__share_file", path, caption: "Home" });
 
-test("a shared image is listed once, in this turn's report", async ($, on) => {
-  const { sent, copied } = sharing(on, "iVBORw0KGgoAAAAN");
+test("a file outside the project and temp folders needs approval", async ($, on) => {
+  const { copied } = sharing(on, PNG);
+  const check = (path: string) => $.tool.check({ tool: "mcp__relay-worker__share_file", input: { path } });
+  expect((await check("/home/u/Documents/tax.png")).decision).toBe("ask");
+  expect((await check("/workshop/shot.png")).decision).toBe("ask");
+  expect((await check("/work/shot.png")).decision).toBe("allow");
+  expect((await check("/tmp/shot.png")).decision).toBe("allow");
+  expect(copied).toEqual([]);
+});
+
+test("a shared file is listed and recorded once, in this turn's report", async ($, on) => {
+  const { sent, copied, reports } = sharing(on, PNG);
   await share($);
   await complete($, "here");
   await complete($, "more");
-  expect(sent[0]?.text).toMatch(/Home\nAttached file: \/home\/u\/\.claude\/relay-attachments\/1000-\d+\.png$/);
+  expect(sent[0]?.text).toMatch(/Home\nAttached file: \/home\/u\/\.claude\/relay-attachments\/1000-\d+-shot\.png$/);
   expect(sent[1]?.text).not.toContain("Attached file:");
   expect(copied.length).toBe(1);
+  expect(reports()[0].files).toEqual([{ path: copied[0]?.to, caption: "Home", size: 1, mtimeMs: 5 }]);
+  expect(reports()[1].files).toEqual([]);
 });
 
-test("a file that is not an image is not shared or copied", async ($, on) => {
-  const { sent, copied } = sharing(on, "aGVsbG8gd29ybGQh");
-  expect(JSON.stringify(await share($))).toContain("not a PNG, JPEG, GIF or WebP image");
-  await complete($, "here");
-  expect(copied).toEqual([]);
-  expect(sent[0]?.text).not.toContain("Attached file:");
-});
+for (const [label, path, bytes, reason] of [
+  ["a png holding text", "/tmp/shot.png", TEXT, "its content is not png"],
+  ["a secret-looking name", "/tmp/.env.txt", TEXT, "holds secrets"],
+  ["an unknown type", "/tmp/a.exe", TEXT, "only these types can be shared"],
+  ["a link", "/tmp/link.png", PNG, "it is a link"],
+  ["a relative path", "shot.png", PNG, "the path must be absolute"],
+] as const) {
+  test(`${label} is not shared or copied`, async ($, on) => {
+    const { sent, copied } = sharing(on, bytes);
+    expect(JSON.stringify(await share($, path))).toContain(reason);
+    await complete($, "here");
+    expect(copied).toEqual([]);
+    expect(sent[0]?.text).not.toContain("Attached file:");
+  });
+}
 
 test("a stopped worker writes nothing more", async ($, on) => {
   const { files } = world(on);

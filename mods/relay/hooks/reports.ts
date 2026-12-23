@@ -1,6 +1,6 @@
-import type { Report, ReportState, Row, Status, Worker } from "../types";
+import type { Report, ReportState, Row, SharedFile, Status, Worker } from "../types";
 
-export type { Note, Report, ReportState, Row, Status, Worker } from "../types";
+export type { Note, Report, ReportState, Row, SharedFile, Status, Worker } from "../types";
 
 export const WEEK = 7 * 86_400_000;
 
@@ -19,12 +19,16 @@ export const reportsRoot = (home: string, relay: string) => `${home}/.claude/rel
 
 export const isWorkerName = (name: string) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name);
 
+const isSharedFile = (value: Partial<SharedFile> | null): value is SharedFile =>
+  typeof value?.path === "string" && typeof value.caption === "string" && typeof value.size === "number" && typeof value.mtimeMs === "number";
+
 export function parseReport(text: string): Report | null {
   try {
     const value = JSON.parse(text) as Partial<Report>;
     const strings = [value.id, value.title, value.body, value.summary].every((field) => typeof field === "string");
     if (!strings || typeof value.at !== "number" || !STATES.includes(value.state!)) return null;
-    return { id: value.id!, at: value.at, title: value.title!, body: value.body!, state: value.state!, summary: value.summary!, resolved: value.resolved === true };
+    const files = Array.isArray(value.files) ? value.files.filter(isSharedFile) : [];
+    return { id: value.id!, at: value.at, title: value.title!, body: value.body!, state: value.state!, summary: value.summary!, resolved: value.resolved === true, files };
   } catch {
     return null;
   }

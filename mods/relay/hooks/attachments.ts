@@ -18,25 +18,16 @@ export const fileNameFor = (mediaType: string | undefined, now: number, index: n
   return extension === undefined ? undefined : `${now}-${index}.${extension}`;
 };
 
-const savedAt = (entry: { name: string; mtimeMs: number }) => (SAVED_NAME.test(entry.name) ? Number.parseInt(entry.name, 10) : entry.mtimeMs);
+const savedAt = (entry: { name: string; mtimeMs: number }) => (/^\d+-\d+[-.]/.test(entry.name) ? Number.parseInt(entry.name, 10) : entry.mtimeMs);
 
 export const expired = (entries: readonly { name: string; kind: string; mtimeMs: number }[], now: number) =>
   entries.filter((entry) => entry.kind === "file" && now - savedAt(entry) > RETENTION_MS).map((entry) => entry.name);
 
-const IMAGE_NAME = /^\d+-\d+\.(png|jpg|gif|webp)$/;
+export const isInFolder = (path: string, dir: string) => path.startsWith(`${dir}/`) && !path.slice(dir.length + 1).includes("/");
 
-export const imagesIn = (text: string, dir: string) => {
-  const prefix = `${LINE_PREFIX}${dir}/`;
-  const named = text.split("\n").filter((line) => line.startsWith(prefix) && IMAGE_NAME.test(line.slice(prefix.length)));
-  return [...new Set(named.map((line) => line.slice(LINE_PREFIX.length)))];
-};
+export const isListedIn = (text: string, path: string) => text.split("\n").includes(`${LINE_PREFIX}${path}`);
 
-export const captionOf = (text: string, path: string) => {
-  const lines = text.split("\n");
-  return lines[lines.indexOf(`${LINE_PREFIX}${path}`) - 1]?.trim() ?? "";
-};
-
-export const contextFor =(saved: readonly string[], failed: readonly string[]) => [
+export const contextFor = (saved: readonly string[], failed: readonly string[]) => [
   ...(saved.length > 0 ? [`Saved attachments:\n${saved.join("\n")}`] : []),
   ...failed.map((reason) => `Attachment not saved: ${reason}`),
 ];

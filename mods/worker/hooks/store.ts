@@ -1,7 +1,8 @@
 import type { EngineInterface } from "claude-code";
 
 export type ReportState = "needs-you" | "waiting" | "failed" | "done";
-export type Report = { id: string; at: number; title: string; body: string; state: ReportState; summary: string; resolved: boolean };
+export type SharedFile = { path: string; caption: string; size: number; mtimeMs: number };
+export type Report = { id: string; at: number; title: string; body: string; state: ReportState; summary: string; resolved: boolean; files: SharedFile[] };
 
 const NOT_REPORTS = new Set(["status.json", "relay.json"]);
 
