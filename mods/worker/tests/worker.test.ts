@@ -213,14 +213,14 @@ test("a question followed by an empty final step is still classified", async ($,
 const PNG = "iVBORw0KGgoAAAAN";
 const TEXT = "aGVsbG8gd29ybGQh";
 
-const sharing = (on: any, bytes: string) => {
+const sharing = (on: any, bytes: string, locate = (path: string) => (path.startsWith("/") ? path : `/work/${path}`)) => {
   const held = world(on, [], { bytes });
   const copied: { from: string; to: string }[] = [];
   on("session.cwd", () => ({ value: "/work" }));
   on("tool.check", () => ({ decision: "allow" }));
   on("fs.stat", (_: unknown, e: { path: string }) => {
     const isLink = e.path.endsWith("link.png");
-    const realPath = e.path.startsWith("/") ? e.path : `/work/${e.path}`;
+    const realPath = locate(e.path);
     return { value: { kind: isLink ? "other" : "file", size: 1, mtimeMs: 5, isLink, realPath } };
   });
   on("fs.copy", (_: unknown, e: { from: string; to: string }) => {
@@ -239,6 +239,17 @@ test("a file outside the project and temp folders needs approval", async ($, on)
   expect((await check("/workshop/shot.png")).decision).toBe("ask");
   expect((await check("/work/shot.png")).decision).toBe("allow");
   expect((await check("/tmp/shot.png")).decision).toBe("allow");
+  expect(copied).toEqual([]);
+});
+
+test("a file that moves outside after the check is not copied", async ($, on) => {
+  let looks = 0;
+  const { copied } = sharing(on, PNG, (path) => {
+    if (path !== "/tmp/moved.png") return path;
+    looks += 1;
+    return looks > 1 ? "/home/u/Documents/tax.png" : path;
+  });
+  expect(JSON.stringify(await share($, "/tmp/moved.png"))).toContain("was not approved");
   expect(copied).toEqual([]);
 });
 

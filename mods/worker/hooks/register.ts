@@ -17,6 +17,7 @@ type State = {
   ask?: { tool: string; input: unknown };
   waiting: boolean;
   files: SharedFile[];
+  askedPaths: Set<string>;
 };
 
 async function identity($: EngineInterface) {
@@ -124,7 +125,7 @@ async function errorText($: EngineInterface): Promise<string | undefined> {
 }
 
 export const register: Register = (on) => {
-  const state: State = { prompts: [], said: [], sequence: 0, blocks: [], waiting: false, files: [] };
+  const state: State = { prompts: [], said: [], sequence: 0, blocks: [], waiting: false, files: [], askedPaths: new Set() };
 
   on("session.start", async ($, e, next) => {
     if (await identity($)) {
@@ -148,12 +149,14 @@ export const register: Register = (on) => {
   on("tool.check", { tool: SHARE_FILE }, async ($, e, next) => {
     const path = String((e.input as { path?: unknown }).path ?? "");
     const outside = await pathOutsideWork($, path).catch(() => undefined);
-    return outside === undefined ? next(e) : { decision: "ask" as const, reason: `${outside} is outside this project and the temp folders. Share it with the user's phone?` };
+    if (outside === undefined) return next(e);
+    state.askedPaths.add(outside);
+    return { decision: "ask" as const, reason: `${outside} is outside this project and the temp folders. Share it with the user's phone?` };
   });
 
   on("tool.run", { tool: SHARE_FILE }, async ($, e) => {
     try {
-      state.files.push(await shareFile($, String(e.path ?? ""), String(e.caption ?? "")));
+      state.files.push(await shareFile($, String(e.path ?? ""), String(e.caption ?? ""), state.askedPaths));
       return { result: "Shared. The user gets the file with your reply when this turn ends." };
     } catch (error) {
       return { deny: `Not shared: ${error instanceof Error ? error.message : String(error)}` };

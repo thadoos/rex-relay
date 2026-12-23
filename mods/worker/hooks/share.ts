@@ -52,18 +52,20 @@ export async function pathOutsideWork($: EngineInterface, path: string): Promise
 
 export const fileLines = ({ path, caption }: SharedFile) => [caption, `Attached file: ${path}`].filter(Boolean).join("\n");
 
-export async function shareFile($: EngineInterface, path: string, caption: string): Promise<SharedFile> {
+export async function shareFile($: EngineInterface, path: string, caption: string, approved: ReadonlySet<string>): Promise<SharedFile> {
   if (!path.startsWith("/")) throw new Error("the path must be absolute");
   const entry = await $.fs.stat(path);
   if (entry.isLink) throw new Error("it is a link; share the file it points to");
   if (entry.kind !== "file") throw new Error("it is not a file");
-  const name = path.slice(path.lastIndexOf("/") + 1);
+  const source = await resolved($, path);
+  const outside = await pathOutsideWork($, source);
+  if (outside !== undefined && !approved.has(outside)) throw new Error("it is outside the project and temp folders and was not approved");
+  const name = source.slice(source.lastIndexOf("/") + 1);
   if (SECRET_NAME.test(name)) throw new Error("its name suggests it holds secrets");
   const dot = name.lastIndexOf(".");
   const extension = name.slice(dot + 1).toLowerCase();
   const check = CHECKS.get(extension);
   if (dot < 1 || !check) throw new Error(`only these types can be shared: ${[...CHECKS.keys()].join(", ")}`);
-  const source = await resolved($, path);
   const { base64 } = await $.fs.read(source, { as: "bytes", offset: 0, length: HEAD_BYTES });
   if (!check(atob(base64))) throw new Error(`its content is not ${extension}`);
   const label = name.slice(0, dot).replace(/[^A-Za-z0-9_-]+/g, "-").slice(0, MAX_NAME) || "file";
