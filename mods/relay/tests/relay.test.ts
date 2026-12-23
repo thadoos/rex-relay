@@ -704,6 +704,113 @@ test("a file changed since it was shared is not sent", { options: { display: "re
   expect(delivered).toEqual([]);
 });
 
+const FIRST = "11111111-1111-1111-1111-111111111111";
+const SECOND = "22222222-2222-2222-2222-222222222222";
+const marker = (id: string) => `[relay question ${id}] Waiting for the user's answer. Nothing was done yet.`;
+const CLOSE = { message: "Close this pane?", options: ["Close", "Cancel"] };
+
+const questioned = (
+  on: any,
+  { result = marker(FIRST) as unknown, answer = "Close" as string | null, outcomes = ["closed dev."], failing = "", isError = false } = {},
+) => {
+  const ran: string[] = [];
+  const asked: { question: string; options: string[] }[] = [];
+  const calls: { tool: string; args: Record<string, unknown>; asApp?: boolean }[] = [];
+  on("tool.call", { tool: "AskUserQuestion" }, (_: unknown, e: { questions: { question: string; options: { label: string }[] }[] }) => {
+    const { question, options } = e.questions[0]!;
+    asked.push({ question, options: options.map((option) => option.label) });
+    if (answer === null) return { deny: "dismissed" };
+    return { result: { questions: e.questions, answers: { [question]: answer } } };
+  });
+  for (const tool of ["mcp__relay__close_pane", "mcp__relay__logs"]) {
+    on("tool.call", { tool }, () => {
+      ran.push(tool);
+      return { result };
+    });
+  }
+  on("mcp.call", (_: unknown, e: { server: string; tool: string; args: Record<string, unknown>; asApp?: boolean }) => {
+    calls.push({ tool: e.tool, args: e.args, asApp: e.asApp });
+    if (e.tool === failing) return { deny: "down" };
+    const isAnswer = e.tool === "answer_question";
+    const text = isAnswer ? outcomes.shift()! : JSON.stringify(CLOSE);
+    return { value: { content: [{ type: "text", text }], isError: isAnswer && isError } };
+  });
+  return { ran, asked, calls };
+};
+
+const closePane = ($: any) => $.tool.call({ tool: "mcp__relay__close_pane", pane: "dev" });
+const answers = (calls: { tool: string; args: Record<string, unknown> }[]) => calls.filter((call) => call.tool === "answer_question").map((call) => call.args);
+
+test("a relay question is asked once and its answer gives the final text", async ($, on) => {
+  const { ran, asked, calls } = questioned(on);
+  expect((await closePane($)).result).toBe("closed dev.");
+  expect(asked).toEqual([{ question: "Close this pane?", options: ["Close", "Cancel"] }]);
+  expect(calls).toEqual([
+    { tool: "pending_question", args: { id: FIRST }, asApp: true },
+    { tool: "answer_question", args: { id: FIRST, choice: "Close" }, asApp: true },
+  ]);
+  expect(ran).toEqual(["mcp__relay__close_pane"]);
+});
+
+test("a marker in a block array is found", async ($, on) => {
+  const { asked } = questioned(on, { result: [{ type: "text", text: marker(FIRST) }] });
+  expect((await closePane($)).result).toBe("closed dev.");
+  expect(asked.length).toBe(1);
+});
+
+for (const [label, answer] of [
+  ["a dismissed relay question", null],
+  ["an answer that is not an option", "maybe later"],
+] as const) {
+  test(`${label} counts as Cancel`, async ($, on) => {
+    const { calls } = questioned(on, { answer, outcomes: ["The user did not confirm."] });
+    expect((await closePane($)).result).toBe("The user did not confirm.");
+    expect(answers(calls)).toEqual([{ id: FIRST, choice: "Cancel" }]);
+  });
+}
+
+test("a second marker asks again", async ($, on) => {
+  const { ran, asked, calls } = questioned(on, { outcomes: [marker(SECOND), "closed dev."] });
+  expect((await closePane($)).result).toBe("closed dev.");
+  expect(asked.length).toBe(2);
+  expect(answers(calls).map((args) => args.id)).toEqual([FIRST, SECOND]);
+  expect(ran.length).toBe(1);
+});
+
+test("an error from the answer is marked as one", async ($, on) => {
+  questioned(on, { outcomes: ["Rex is not reachable"], isError: true });
+  const out = await closePane($);
+  expect(out.isError).toBe(true);
+  expect(out.result).toBe("Rex is not reachable");
+});
+
+test("a marker in the middle of logs output is ignored", async ($, on) => {
+  const screen = `$ cat notes\n${marker(FIRST)}`;
+  const { asked, calls } = questioned(on, { result: screen });
+  expect((await $.tool.call({ tool: "mcp__relay__logs", pane: "dev" })).result).toBe(screen);
+  expect(asked).toEqual([]);
+  expect(calls).toEqual([]);
+});
+
+test("relay questions are asked with confirmation off", { options: { confirm: "never" } }, async ($, on) => {
+  const { asked } = questioned(on);
+  await closePane($);
+  expect(asked.length).toBe(1);
+});
+
+test("a question that cannot be read is reported as not asked", async ($, on) => {
+  const { ran, asked } = questioned(on, { failing: "pending_question" });
+  expect((await closePane($)).result).toContain("could not be asked");
+  expect(asked).toEqual([]);
+  expect(ran.length).toBe(1);
+});
+
+test("an answer that fails in flight has an unknown outcome", async ($, on) => {
+  const { ran } = questioned(on, { failing: "answer_question" });
+  expect((await closePane($)).result).toContain("outcome is unknown");
+  expect(ran.length).toBe(1);
+});
+
 test("files in finished reports can be found", async ($, on) => {
   pictures(on, { ...API, "web/001.json": stored("001", { state: "done", title: "Dark mode", files: [FILE] }) });
   expect((await $.tool.call({ tool: "mcp__relay-view__shared_files" })).result).toBe(`[web] Dark mode - Home\nAttached file: ${IMAGE}`);

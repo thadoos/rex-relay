@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { EFFORTS, makeTools, MAX_LOG_LINES, type Effort, type ToolDeps } from "./tools.ts";
@@ -7,39 +9,51 @@ export type ServerDeps = Omit<ToolDeps, "confirm" | "choose">;
 
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
 
-const guarded = <A>(fn: (args: A) => Promise<string>) => async (args: A) => {
-  try {
-    return text(await fn(args));
-  } catch (error) {
-    return { ...text(error instanceof Error ? error.message : String(error)), isError: true };
+class Question extends Error {
+  options: string[];
+  constructor(message: string, options: string[]) {
+    super(message);
+    this.options = options;
   }
-};
+}
+
+type Pending = { message: string; options: string[]; run: () => Promise<string> };
+
+const APP_ONLY = { ui: { visibility: ["app"] } };
+const failed = (t: string) => ({ ...text(t), isError: true });
+const noQuestion = (id: string) => failed(`There is no pending question ${id}.`);
 
 export function createRelayServer(deps: ServerDeps): McpServer {
   const server = new McpServer({ name: "relay", version: "1.0.0" });
+  const answering = new AsyncLocalStorage<{ message: string; choice: string }>();
+  const questions = new Map<string, Pending>();
 
-  const confirm = async (message: string): Promise<boolean> => {
-    if (!server.server.getClientCapabilities()?.elicitation) {
-      throw new Error("This Claude Code session cannot show confirmation pop-ups, so nothing was changed. The user can make the change with the relay-repos CLI (relay-repos add / relay-repos desc).");
+  const attempt = async (run: () => Promise<string>) => {
+    try {
+      return text(await run());
+    } catch (error) {
+      if (error instanceof Question) {
+        const id = randomUUID();
+        questions.set(id, { message: error.message, options: error.options, run });
+        return text(`[relay question ${id}] Waiting for the user's answer. Nothing was done yet.`);
+      }
+      return failed(error instanceof Error ? error.message : String(error));
     }
-    const r = await server.server.elicitInput({ message, requestedSchema: { type: "object", properties: {} } });
-    return r.action === "accept";
   };
 
+  const guarded = <A>(fn: (args: A) => Promise<string>) => (args: A) => attempt(() => fn(args));
+
+  const answerTo = (message: string, options: string[]): string => {
+    const answer = answering.getStore();
+    if (answer?.message === message) return answer.choice;
+    throw new Question(message, [...options, "Cancel"]);
+  };
+
+  const confirm = async (message: string, yes: string): Promise<boolean> => answerTo(message, [yes]) === yes;
+
   const choose = async (message: string, options: string[]): Promise<string | null> => {
-    if (!server.server.getClientCapabilities()?.elicitation) {
-      throw new Error("This Claude Code session cannot show confirmation pop-ups. Nothing run. Save the command with relay-repos cmd add instead.");
-    }
-    const r = await server.server.elicitInput({
-      message,
-      requestedSchema: {
-        type: "object",
-        properties: { choice: { type: "string", title: "Choose", enum: options } },
-        required: ["choice"],
-      },
-    });
-    const choice = r.action === "accept" ? r.content?.choice : undefined;
-    return typeof choice === "string" && options.includes(choice) ? choice : null;
+    const choice = answerTo(message, options);
+    return options.includes(choice) ? choice : null;
   };
 
   const tools = makeTools({ ...deps, confirm, choose });
@@ -183,6 +197,26 @@ export function createRelayServer(deps: ServerDeps): McpServer {
       inputSchema: { worker: z.string() },
     },
     guarded((a: { worker: string }) => tools.stop(a)),
+  );
+  server.registerTool(
+    "pending_question",
+    { description: "Read a question waiting for the user's answer.", inputSchema: { id: z.string() }, _meta: APP_ONLY },
+    async ({ id }) => {
+      const pending = questions.get(id);
+      if (!pending) return noQuestion(id);
+      return text(JSON.stringify({ message: pending.message, options: pending.options }));
+    },
+  );
+  server.registerTool(
+    "answer_question",
+    { description: "Apply the user's answer to a pending question.", inputSchema: { id: z.string(), choice: z.string() }, _meta: APP_ONLY },
+    async ({ id, choice }) => {
+      const pending = questions.get(id);
+      if (!pending) return noQuestion(id);
+      questions.delete(id);
+      if (choice === "Cancel" || !pending.options.includes(choice)) return text("The user did not confirm. Nothing was done.");
+      return answering.run({ message: pending.message, choice }, () => attempt(pending.run));
+    },
   );
 
   return server;

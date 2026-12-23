@@ -1,11 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { ElicitRequestSchema, type ElicitResult } from "@modelcontextprotocol/sdk/types.js";
 import { createRelayServer } from "../src/server.ts";
 import { loadRegistry, saveRegistry } from "../src/registry.ts";
 import type { Rex } from "../src/rex.ts";
@@ -27,27 +26,60 @@ const rex: Rex = {
   newSession: async () => ({ session: "session:s", windowId: "window:1", blockId: "block:1" }),
 };
 
-const connect = async (answer?: ElicitResult) => {
+const connect = async (over: Partial<Rex> = {}) => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "relay-srv-")));
   saveRegistry(join(home, "repos.json"), { api: { path: "/code/api" } });
-  const server = createRelayServer({ rex, claude: { live: async () => [] }, home });
-  const client = new Client({ name: "test", version: "0" }, answer ? { capabilities: { elicitation: {} } } : {});
-  if (answer) client.setRequestHandler(ElicitRequestSchema, async () => answer);
+  const server = createRelayServer({
+    rex: { ...rex, ...over }, claude: { live: async () => [] }, home,
+    attachmentsDir: join(home, "relay-attachments"),
+    reportsDir: join(home, "relay-reports"),
+  });
+  const client = new Client({ name: "test", version: "0" });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(a), client.connect(b)]);
   const call = async (name: string, args: Record<string, unknown>) => {
     const r = await client.callTool({ name, arguments: args });
     return { text: (r.content as Array<{ text: string }>)[0].text, isError: r.isError };
   };
-  return { client, call, home };
+  const ask = async (name: string, args: Record<string, unknown>) => {
+    const out = await call(name, args);
+    const id = /^\[relay question ([0-9a-f-]{36})\] Waiting for the user's answer\. Nothing was done yet\.$/.exec(out.text)?.[1];
+    assert.ok(id, out.text);
+    assert.ok(!out.isError);
+    return id;
+  };
+  const question = async (id: string) => JSON.parse((await call("pending_question", { id })).text) as { message: string; options: string[] };
+  const answer = (id: string, choice: string) => call("answer_question", { id, choice });
+  return { client, call, ask, question, answer, home };
 };
 
-test("the server exposes exactly the sixteen relay tools", async () => {
+const report = (home: string, id: string, summary: string) => {
+  const dir = join(home, "relay-reports", "me", "api");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id, state: "needs-you", summary, resolved: false }));
+};
+
+test("the server exposes exactly the eighteen relay tools", async () => {
   const { client } = await connect();
   const names = (await client.listTools()).tools.map((t) => t.name).sort();
   assert.deepEqual(names, [
-    "add_repo", "close_pane", "focus", "logs", "open_pane", "own_tab", "panes", "place", "repos", "sessions", "set_repo_desc", "show_all", "start", "stop", "swap", "zoom",
+    "add_repo", "answer_question", "close_pane", "focus", "logs", "open_pane", "own_tab", "panes", "pending_question", "place", "repos", "sessions", "set_repo_desc", "show_all", "start", "stop", "swap", "zoom",
   ]);
+});
+
+test("the relay agent lists every server tool, so its mod can call them", async () => {
+  const { client } = await connect();
+  const agent = readFileSync(new URL("../agents/relay.md", import.meta.url), "utf8");
+  const listed = /^tools: (.*)$/m.exec(agent)?.[1].split(", ") ?? [];
+  const names = (await client.listTools()).tools.map((t) => `mcp__relay__${t.name}`);
+  assert.deepEqual(names.filter((name) => !listed.includes(name)), []);
+});
+
+test("only the two question tools are hidden from the model", async () => {
+  const { client } = await connect();
+  const hidden = (await client.listTools()).tools.filter((t) => t._meta !== undefined);
+  assert.deepEqual(hidden.map((t) => t.name).sort(), ["answer_question", "pending_question"]);
+  for (const t of hidden) assert.deepEqual(t._meta, { ui: { visibility: ["app"] } });
 });
 
 test("start works through the protocol", async () => {
@@ -55,79 +87,114 @@ test("start works through the protocol", async () => {
   assert.match((await call("start", { repo: "api", instruction: "hi" })).text, /started api/);
 });
 
-test("add_repo saves nothing when the pop-up is declined", async () => {
-  const { call, home } = await connect({ action: "decline" });
-  const out = await call("add_repo", { path: tmpdir(), name: "web" });
-  assert.match(out.text, /not registered/);
+test("add_repo asks, then registers only on yes", async () => {
+  const { ask, question, answer, home } = await connect();
+  const first = await ask("add_repo", { path: tmpdir(), name: "web" });
   assert.equal(loadRegistry(join(home, "repos.json")).web, undefined);
-});
-
-test("add_repo saves when the pop-up is accepted, and the pop-up asks for no fields", async () => {
-  let schema: unknown;
-  const home = realpathSync(mkdtempSync(join(tmpdir(), "relay-srv-")));
-  const server = createRelayServer({ rex, claude: { live: async () => [] }, home });
-  const client = new Client({ name: "test", version: "0" }, { capabilities: { elicitation: {} } });
-  client.setRequestHandler(ElicitRequestSchema, async (req) => {
-    schema = "requestedSchema" in req.params ? req.params.requestedSchema : undefined;
-    return { action: "accept", content: {} };
-  });
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  await Promise.all([server.connect(a), client.connect(b)]);
-  await client.callTool({ name: "add_repo", arguments: { path: tmpdir(), name: "web" } });
-  assert.deepEqual(schema, { type: "object", properties: {} });
+  const asked = await question(first);
+  assert.match(asked.message, /^Name: web$/m);
+  assert.deepEqual(asked.options, ["Register", "Cancel"]);
+  assert.match((await answer(first, "Cancel")).text, /did not confirm/);
+  assert.equal(loadRegistry(join(home, "repos.json")).web, undefined);
+  const second = await ask("add_repo", { path: tmpdir(), name: "web" });
+  assert.match((await answer(second, "Register")).text, /registered web/);
   assert.ok(loadRegistry(join(home, "repos.json")).web);
 });
 
-test("add_repo saves nothing when the pop-up is cancelled", async () => {
-  const { call, home } = await connect({ action: "cancel" });
-  await call("add_repo", { path: tmpdir(), name: "web" });
-  assert.equal(loadRegistry(join(home, "repos.json")).web, undefined);
-});
-
-test("add_repo without pop-up support registers nothing and says to use relay-repos", async () => {
-  const { call, home } = await connect();
-  const out = await call("add_repo", { path: tmpdir(), name: "web" });
-  assert.match(out.text, /relay-repos/);
-  assert.equal(loadRegistry(join(home, "repos.json")).web, undefined);
-});
-
-test("set_repo_desc changes nothing when the pop-up is declined", async () => {
-  const { call, home } = await connect({ action: "decline" });
-  const out = await call("set_repo_desc", { repo: "api", desc: "New" });
-  assert.match(out.text, /not changed/);
+test("set_repo_desc asks, then changes only on yes", async () => {
+  const { ask, question, answer, home } = await connect();
+  const first = await ask("set_repo_desc", { repo: "api", desc: "New" });
   assert.equal(loadRegistry(join(home, "repos.json")).api.desc, undefined);
-});
-
-test("set_repo_desc saves when the pop-up is accepted, and the pop-up asks for no fields", async () => {
-  let schema: unknown;
-  const home = realpathSync(mkdtempSync(join(tmpdir(), "relay-srv-")));
-  saveRegistry(join(home, "repos.json"), { api: { path: "/code/api" } });
-  const server = createRelayServer({ rex, claude: { live: async () => [] }, home });
-  const client = new Client({ name: "test", version: "0" }, { capabilities: { elicitation: {} } });
-  client.setRequestHandler(ElicitRequestSchema, async (req) => {
-    schema = "requestedSchema" in req.params ? req.params.requestedSchema : undefined;
-    return { action: "accept", content: {} };
-  });
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  await Promise.all([server.connect(a), client.connect(b)]);
-  await client.callTool({ name: "set_repo_desc", arguments: { repo: "api", desc: "New" } });
-  assert.deepEqual(schema, { type: "object", properties: {} });
+  assert.deepEqual((await question(first)).options, ["Change", "Cancel"]);
+  assert.match((await answer(first, "Cancel")).text, /did not confirm/);
+  assert.equal(loadRegistry(join(home, "repos.json")).api.desc, undefined);
+  const second = await ask("set_repo_desc", { repo: "api", desc: "New" });
+  await answer(second, "Change");
   assert.equal(loadRegistry(join(home, "repos.json")).api.desc, "New");
 });
 
-test("set_repo_desc changes nothing when the pop-up is cancelled", async () => {
-  const { call, home } = await connect({ action: "cancel" });
-  await call("set_repo_desc", { repo: "api", desc: "New" });
-  assert.equal(loadRegistry(join(home, "repos.json")).api.desc, undefined);
+test("logs of the user's pane asks, then shows only on yes", async () => {
+  const { ask, question, answer } = await connect({ capture: async () => "secret screen" });
+  const first = await ask("logs", { pane: "api" });
+  assert.deepEqual((await question(first)).options, ["Show", "Cancel"]);
+  const refused = (await answer(first, "Cancel")).text;
+  assert.match(refused, /did not confirm/);
+  assert.doesNotMatch(refused, /secret screen/);
+  assert.equal((await answer(await ask("logs", { pane: "api" }), "Show")).text, "secret screen");
 });
 
-test("set_repo_desc without pop-up support changes nothing", async () => {
-  const { call, home } = await connect();
-  const out = await call("set_repo_desc", { repo: "api", desc: "New" });
-  assert.equal(out.isError, true);
-  assert.match(out.text, /nothing was changed/);
-  assert.match(out.text, /relay-repos desc/);
-  assert.equal(loadRegistry(join(home, "repos.json")).api.desc, undefined);
+test("close_pane asks, then closes only on yes", async () => {
+  let closed = 0;
+  const { ask, question, answer } = await connect({ closeBlock: async () => { closed++; } });
+  const first = await ask("close_pane", { pane: "api" });
+  assert.deepEqual((await question(first)).options, ["Close", "Cancel"]);
+  assert.match((await answer(first, "Cancel")).text, /did not confirm/);
+  assert.equal(closed, 0);
+  assert.match((await answer(await ask("close_pane", { pane: "api" }), "Close")).text, /closed api/);
+  assert.equal(closed, 1);
+});
+
+test("stop asks about unaddressed reports, then stops only on yes", async () => {
+  let closed = 0;
+  const { call, ask, question, answer, home } = await connect({ closeBlock: async () => { closed++; } });
+  await call("start", { repo: "api", instruction: "a" });
+  report(home, "001", "which colour?");
+  const first = await ask("stop", { worker: "api" });
+  assert.deepEqual((await question(first)).options, ["Stop", "Cancel"]);
+  assert.match((await answer(first, "Cancel")).text, /did not confirm/);
+  assert.equal(closed, 0);
+  assert.match((await answer(await ask("stop", { worker: "api" }), "Stop")).text, /closed api/);
+  assert.equal(closed, 1);
+  assert.equal(existsSync(join(home, "relay-reports", "me", "api", "001.json")), false);
+});
+
+test("a question id works once, and an unknown one is an error", async () => {
+  const { call, ask, answer } = await connect();
+  const id = await ask("set_repo_desc", { repo: "api", desc: "New" });
+  await answer(id, "Cancel");
+  assert.equal((await answer(id, "Change")).isError, true);
+  assert.equal((await call("pending_question", { id })).isError, true);
+  assert.equal((await answer("nope", "Change")).isError, true);
+});
+
+test("a question whose content changed is asked again and nothing happens", async () => {
+  const { ask, question, answer, home } = await connect();
+  const first = await ask("set_repo_desc", { repo: "api", desc: "New" });
+  saveRegistry(join(home, "repos.json"), { api: { path: "/code/api", desc: "Changed" } });
+  const again = await ask("answer_question", { id: first, choice: "Change" });
+  assert.match((await question(again)).message, /^Old description: Changed$/m);
+  assert.equal(loadRegistry(join(home, "repos.json")).api.desc, "Changed");
+  await answer(again, "Change");
+  assert.equal(loadRegistry(join(home, "repos.json")).api.desc, "New");
+});
+
+test("stop asks again when a report arrives before the answer", async () => {
+  let closed = 0;
+  const { call, ask, question, home } = await connect({ closeBlock: async () => { closed++; } });
+  await call("start", { repo: "api", instruction: "a" });
+  report(home, "001", "which colour?");
+  const first = await ask("stop", { worker: "api" });
+  report(home, "002", "which size?");
+  const again = await ask("answer_question", { id: first, choice: "Stop" });
+  assert.match((await question(again)).message, /which size\?/);
+  assert.equal(closed, 0);
+});
+
+test("Cancel never acts, even when the question is no longer needed", async () => {
+  let closed = 0;
+  const { call, ask, answer, home } = await connect({ closeBlock: async () => { closed++; } });
+  await call("start", { repo: "api", instruction: "a" });
+  report(home, "001", "which colour?");
+  const id = await ask("stop", { worker: "api" });
+  rmSync(join(home, "relay-reports", "me", "api", "001.json"));
+  assert.match((await answer(id, "Cancel")).text, /did not confirm/);
+  assert.equal(closed, 0);
+});
+
+test("other tools work while a question is pending", async () => {
+  const { call, ask } = await connect();
+  await ask("set_repo_desc", { repo: "api", desc: "New" });
+  assert.match((await call("repos", {})).text, /api/);
 });
 
 test("a failing handler returns an error result instead of crashing", async () => {
@@ -155,46 +222,26 @@ test("place rejects an unknown side and an out-of-range size", async () => {
   assert.equal((await call("place", { worker: "api", next_to: "me", ratio: 100 })).isError, true);
 });
 
-test("open_pane asks with a choice pop-up for a new command and runs it once", async () => {
-  let schema: unknown;
-  const home = realpathSync(mkdtempSync(join(tmpdir(), "relay-srv-")));
-  saveRegistry(join(home, "repos.json"), { api: { path: "/code/api" } });
+test("open_pane asks with choices for a new command and runs it once", async () => {
   const opened: string[][] = [];
-  const server = createRelayServer({
-    rex: { ...rex, openTerminal: async (o) => { opened.push(o.argv ?? []); return { blockId: "block:2" }; } },
-    claude: { live: async () => [] }, home,
-  });
-  const client = new Client({ name: "test", version: "0" }, { capabilities: { elicitation: {} } });
-  client.setRequestHandler(ElicitRequestSchema, async (req) => {
-    schema = "requestedSchema" in req.params ? req.params.requestedSchema : undefined;
-    return { action: "accept", content: { choice: "Run once" } };
-  });
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  await Promise.all([server.connect(a), client.connect(b)]);
-  await client.callTool({ name: "open_pane", arguments: { repo: "api", command: "npm test" } });
-  assert.deepEqual((schema as { properties: { choice: { enum: string[] } } }).properties.choice.enum, ["Run once", "Run and save as test"]);
+  const { ask, question, answer, home } = await connect({ openTerminal: async (o) => { opened.push(o.argv ?? []); return { blockId: "block:2" }; } });
+  const id = await ask("open_pane", { repo: "api", command: "npm test" });
+  assert.equal(opened.length, 0);
+  assert.deepEqual((await question(id)).options, ["Run once", "Run and save as test", "Cancel"]);
+  await answer(id, "Run once");
   assert.equal(opened[0].at(-1), "npm test");
   assert.equal(loadRegistry(join(home, "repos.json")).api.commands, undefined);
 });
 
-test("open_pane runs nothing when the choice pop-up is declined", async () => {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), "relay-srv-")));
-  saveRegistry(join(home, "repos.json"), { api: { path: "/code/api" } });
+test("open_pane runs nothing on Cancel", async () => {
   let opened = 0;
-  const server = createRelayServer({
-    rex: { ...rex, openTerminal: async () => { opened++; return { blockId: "block:2" }; } },
-    claude: { live: async () => [] }, home,
-  });
-  const client = new Client({ name: "test", version: "0" }, { capabilities: { elicitation: {} } });
-  client.setRequestHandler(ElicitRequestSchema, async () => ({ action: "decline" }));
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  await Promise.all([server.connect(a), client.connect(b)]);
-  await client.callTool({ name: "open_pane", arguments: { repo: "api", command: "npm test" } });
+  const { ask, answer } = await connect({ openTerminal: async () => { opened++; return { blockId: "block:2" }; } });
+  const out = await answer(await ask("open_pane", { repo: "api", command: "npm test" }), "Cancel");
+  assert.match(out.text, /did not confirm/);
   assert.equal(opened, 0);
 });
 
-test("panes and close_pane work through the protocol, and close_pane asks with a pop-up", async () => {
-  const { call } = await connect({ action: "decline" });
+test("panes works through the protocol", async () => {
+  const { call } = await connect();
   assert.match((await call("panes", {})).text, /Tab 1/);
-  assert.match((await call("close_pane", { pane: "api" })).text, /did not confirm/);
 });

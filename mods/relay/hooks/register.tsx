@@ -3,6 +3,7 @@ import type { EngineInterface, PromptSubmitAttachment, Register } from "claude-c
 import { attachmentsDir, contextFor, expired, fileNameFor, isInFolder, isListedIn, withoutAttachmentLines, withoutSentFiles } from "./attachments";
 import { deleteReports, loadWorkers, sweepReports, writeNote } from "./files";
 import { drawable, drawPanel, HOME_VIEW, type Actions, type CatchUp, type View } from "./panel";
+import { firstText, questionId } from "./questions";
 import { boardRows, describeWorker, isOpen, listedReports, type SharedFile, type Worker } from "./reports";
 
 const TYPED = new Set(["composer", "bridge", "sdk"]);
@@ -29,6 +30,16 @@ const CLEAR_REPORTS = "mcp__relay-view__clear_reports";
 const POLL_MS = 3000;
 const TYPED_KEPT = 5;
 const FILE_NOT_SHARED = "Only files a worker shared can be sent, and only unchanged. Do not retry.";
+const ASKING_TOOLS = [
+  "mcp__relay__add_repo",
+  "mcp__relay__set_repo_desc",
+  "mcp__relay__logs",
+  "mcp__relay__open_pane",
+  "mcp__relay__close_pane",
+  "mcp__relay__stop",
+] as const;
+const NOT_ASKED = "The user could not be asked, so nothing was done.";
+const OUTCOME_UNKNOWN = "The user's answer was sent, but the outcome is unknown. Check with the sessions or panes tool before trying again.";
 const filesRequest = (paths: readonly string[]) =>
   `[relay view] The user cannot see these files yet. Call SendUserFile once with these files, status "normal" and display "render":\n${paths.join("\n")}`;
 
@@ -60,6 +71,35 @@ const confirmed = async ($: EngineInterface, question: string, yes: string) => {
     return (await $.ui.ask(question, [yes, "Cancel"])) === yes;
   } catch {
     return false;
+  }
+};
+
+const callRelay = async ($: EngineInterface, tool: string, args: Record<string, unknown>) => {
+  const answer = await $.mcp.call("relay", tool, args, { asApp: true });
+  return { text: firstText(answer.content) ?? "", isError: answer.isError };
+};
+
+const answerQuestions = async ($: EngineInterface, first: string) => {
+  let id = first;
+  let isSent = false;
+  try {
+    while (true) {
+      isSent = false;
+      const held = await callRelay($, "pending_question", { id });
+      if (held.isError) throw new Error(held.text);
+      const { message, options } = JSON.parse(held.text) as { message: string; options: string[] };
+      const picked = await $.ui.ask(message, options).catch(() => "Cancel");
+      const choice = options.includes(picked) ? picked : "Cancel";
+      isSent = true;
+      const outcome = await callRelay($, "answer_question", { id, choice });
+      const again = questionId(outcome.text);
+      if (again === undefined) {
+        return outcome.isError ? { result: outcome.text, text: outcome.text, isError: true as const } : { result: outcome.text };
+      }
+      id = again;
+    }
+  } catch {
+    return { result: isSent ? OUTCOME_UNKNOWN : NOT_ASKED };
   }
 };
 
@@ -521,6 +561,13 @@ export const register: Register = (on, options) => {
     if (!(await confirmed($, question, "Send"))) return { deny: SEND_NOT_CONFIRMED };
     return next(e);
   }).catch(($, e, next) => (next.called ? next(e) : { deny: SEND_NOT_CONFIRMED }));
+
+  on("tool.call", { tool: ASKING_TOOLS }, async ($, e, next) => {
+    const ran = await next(e);
+    if (ran.deny !== undefined || ran.isError) return ran;
+    const id = questionId(firstText(ran.result) ?? ran.text);
+    return id === undefined ? ran : answerQuestions($, id);
+  }).catch(($, e, next) => (next.called ? next(e) : { deny: NOT_ASKED }));
 
   on("tool.call", { tool: "SendUserFile" }, async ($, e, next) =>
     (await areShared($, e.files)) ? next(e) : { deny: FILE_NOT_SHARED },

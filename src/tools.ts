@@ -26,7 +26,7 @@ export type ToolDeps = {
   claude: Claude;
   relayBlock?: string;
   home: string;
-  confirm(message: string): Promise<boolean>;
+  confirm(message: string, yes: string): Promise<boolean>;
   choose(message: string, options: string[]): Promise<string | null>;
   claudeBin?: string;
   relayName?: string;
@@ -271,7 +271,7 @@ export function makeTools(deps: ToolDeps) {
       if ("error" in plan) return `${plan.error.replace("with --name", "with the name argument")} Nothing registered.`;
       const lines = ["Register this repo?", `Name: ${plan.name}`, `Path: ${path}`];
       if (plan.repo.desc) lines.push(`Description: ${plan.repo.desc}`);
-      if (!(await deps.confirm(lines.join("\n")))) return `The user did not confirm. ${plan.name} was not registered.`;
+      if (!(await deps.confirm(lines.join("\n"), "Register"))) return `The user did not confirm. ${plan.name} was not registered.`;
       return updateRegistry(registryPath, (reg) => {
         const again = planAdd(reg, { ...req, path, name: plan.name });
         if ("error" in again) return { reg, result: `${again.error} Nothing registered.` };
@@ -284,7 +284,7 @@ export function makeTools(deps: ToolDeps) {
       const current = loadRegistry(registryPath)[repo];
       if (!current) return `${repo} is not registered. Nothing changed.`;
       const lines = ["Change this repo's description?", `Name: ${repo}`, `Old description: ${current.desc ?? "(none)"}`, `New description: ${cleanDesc(req.desc) ?? "(none)"}`];
-      if (!(await deps.confirm(lines.join("\n")))) return `The user did not confirm. The description of ${repo} was not changed.`;
+      if (!(await deps.confirm(lines.join("\n"), "Change"))) return `The user did not confirm. The description of ${repo} was not changed.`;
       return updateRegistry(registryPath, (reg) => {
         if (!reg[repo]) return { reg, result: `${repo} is not registered. Nothing changed.` };
         return { reg: setDesc(reg, repo, req.desc), result: `updated ${repo} description` };
@@ -393,7 +393,7 @@ export function makeTools(deps: ToolDeps) {
       const p = found[1];
       if (p.kind === "other") {
         const message = [`Show ${pane}'s screen in the relay chat?`, `Pane: ${pane}`, `Folder: ${oneLine(p.cwd)}`].join("\n");
-        if (!(await deps.confirm(message))) return `The user did not confirm. Nothing from ${pane} was shown.`;
+        if (!(await deps.confirm(message, "Show"))) return `The user did not confirm. Nothing from ${pane} was shown.`;
       }
       const count = Math.min(Math.max(1, lines ?? DEFAULT_LOG_LINES), MAX_LOG_LINES);
       const screen = (await rex(() => deps.rex.capture(p.session, p.blockId))).replace(/\n+$/, "");
@@ -562,7 +562,7 @@ export function makeTools(deps: ToolDeps) {
           `Running: ${oneLine(program.name ?? "unknown")}${busy ? ", with programs started from it" : ""}`,
           "Whatever runs in it will be stopped.",
         ].join("\n");
-        if (!(await deps.confirm(message))) return `The user did not confirm. ${pane} was left open.`;
+        if (!(await deps.confirm(message, "Close"))) return `The user did not confirm. ${pane} was left open.`;
       }
       await rex(() => deps.rex.closeBlock(p.session, p.blockId));
       if (p.kind === "opened") {
@@ -580,7 +580,7 @@ export function makeTools(deps: ToolDeps) {
       const open = unaddressed(reports);
       if (open.length) {
         const message = [`Stop ${worker} and delete its reports?`, "Not addressed yet:", ...open.map((line) => `- ${oneLine(line)}`)].join("\n");
-        if (!(await deps.confirm(message))) return `The user did not confirm. ${worker} is still running.`;
+        if (!(await deps.confirm(message, "Stop"))) return `The user did not confirm. ${worker} is still running.`;
         if (unaddressed(reports).some((line) => !open.includes(line))) return `${worker} reported something new while you were asked, so it is still running. Ask the user again.`;
       }
       markStopped(reports);

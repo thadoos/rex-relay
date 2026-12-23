@@ -14,7 +14,7 @@ Workers do all the work. They are normal interactive sessions, so you can watch 
 
 - macOS
 - Rex (tested with 1.0.1). `RELAY_REX` overrides the path to its CLI.
-- Claude Code with mods (function hooks) and MCP elicitation (tested with 2.1.346)
+- Claude Code with mods (function hooks) (tested with 2.1.346)
 - Node 22.18+ on `PATH`. `RELAY_NODE` overrides it.
 
 ## Install
@@ -107,7 +107,7 @@ relay-repos defaults [--repo <repo>] [--model <model>] [--effort <level>] [--cle
 - `add` defaults to the current folder and registers the git root if there is one.
 - In `rm`, `desc` and `cmd`, the repo defaults to the current folder's. `defaults` without `--repo` applies to all repos.
 - Quote `<text>` and `<command>` if they contain spaces.
-- A good `--desc` helps the relay pick the right repo. You can also ask the relay to change or clear a repo's description; it asks you to confirm in a pop-up (`set_repo_desc`).
+- A good `--desc` helps the relay pick the right repo. You can also ask the relay to change or clear a repo's description; it asks you to confirm with a question (`set_repo_desc`).
 - Saved commands are one line, up to 300 characters.
 - `defaults` with no options shows the current defaults.
 
@@ -163,7 +163,7 @@ Effort is `low`, `medium`, `high`, `xhigh` or `max`. A new worker uses what you 
 
 ## Safety and limits
 
-The relay asks you to confirm:
+The relay asks you to confirm with a question, which you can also answer from your phone through Remote Control:
 
 - starting a worker (shows the instruction, and any model or effort named)
 - sending a message that is not exactly one of your last 5 prompts (a leading worker name and attachment lines are ignored). Each prompt covers one send.
