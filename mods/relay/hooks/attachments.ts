@@ -27,6 +27,22 @@ export const isInFolder = (path: string, dir: string) => path.startsWith(`${dir}
 
 export const isListedIn = (text: string, path: string) => text.split("\n").includes(`${LINE_PREFIX}${path}`);
 
+export const withoutSentFiles = (text: string, files: readonly { path: string; caption?: string }[]) => {
+  const lines = text.split("\n");
+  let isRemoved = false;
+  for (const { path, caption } of files) {
+    const at = lines.lastIndexOf(`${LINE_PREFIX}${path}`);
+    if (at === -1) continue;
+    const above = caption ? caption.split("\n") : [];
+    const isCaptioned = at >= above.length && above.every((line, index) => lines[at - above.length + index] === line);
+    const start = isCaptioned ? at - above.length : at;
+    lines.splice(start, at - start + 1);
+    while (lines[start] === "" && (start === 0 || lines[start - 1] === "")) lines.splice(start, 1);
+    isRemoved = true;
+  }
+  return isRemoved ? lines.join("\n").trimEnd() : text;
+};
+
 export const contextFor = (saved: readonly string[], failed: readonly string[]) => [
   ...(saved.length > 0 ? [`Saved attachments:\n${saved.join("\n")}`] : []),
   ...failed.map((reason) => `Attachment not saved: ${reason}`),

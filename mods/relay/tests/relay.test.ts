@@ -652,6 +652,10 @@ const pictures = (on: any, initial: Record<string, string> = SHARED) => {
   const held = panel(on, initial);
   const delivered: string[][] = [];
   on("fs.stat", () => ({ value: { kind: "file", size: 1, mtimeMs: 0, isLink: false } }));
+  on("turn.step", async function* (_: unknown, e: { turnId: string; index: number }) {
+    yield { kind: "text", index: 0, text: "model" };
+    return { turnId: e.turnId, index: e.index, answer: "model", toolUses: [], stopReason: "end_turn", usage: null };
+  });
   on("tool.call", { tool: "SendUserFile" }, (_: unknown, e: { files: string[] }) => {
     delivered.push(e.files);
     return { result: "sent" };
@@ -667,6 +671,8 @@ test("a shared file is asked for when the user is on the phone", { options: { di
   await report($, "api", PICTURE);
   expect(passed[0]).toContain("Call SendUserFile once with these files");
   expect(passed[0]).toContain(`display "render":\n${IMAGE}`);
+  expect(passed[0]).toContain(`Home\nAttached file: ${IMAGE}`);
+  expect(await step($)).toBe(`${REPORT}\n\nmodel`);
 });
 
 test("a shared file is not asked for at the desk", { options: { display: "reply" } }, async ($, on) => {
@@ -674,6 +680,7 @@ test("a shared file is not asked for at the desk", { options: { display: "reply"
   await $.prompt.submit({ text: "show me", origin: { kind: "composer" }, wait: false });
   await report($, "api", PICTURE);
   expect(passed[0]).not.toContain("[relay view]");
+  expect(await step($)).toBe(`${PICTURE}\n\nmodel`);
 });
 
 test("a path only written in report text is neither requested nor sendable", { options: { display: "reply" } }, async ($, on) => {

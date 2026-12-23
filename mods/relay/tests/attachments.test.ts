@@ -1,5 +1,5 @@
 import { expect, test } from "claude-code/testing";
-import { contextFor, expired, fileNameFor, isInFolder, isListedIn, withoutAttachmentLines } from "../hooks/attachments";
+import { contextFor, expired, fileNameFor, isInFolder, isListedIn, withoutAttachmentLines, withoutSentFiles } from "../hooks/attachments";
 
 const DAY = 86_400_000;
 const DIR = "/home/u/.claude/relay-attachments";
@@ -43,6 +43,29 @@ test("a path is listed only on its own attachment line", () => {
   for (const text of [path, `Attached file: ${path} and more`, `see Attached file: ${path}`]) {
     expect(isListedIn(text, path)).toBe(false);
   }
+});
+
+test("a sent file's caption and path are removed", () => {
+  const path = `${DIR}/5-0.png`;
+  expect(withoutSentFiles(`Done.\n\nHome\nAttached file: ${path}`, [{ path, caption: "Home" }])).toBe("Done.");
+  expect(withoutSentFiles(`Done.\n\nAttached file: ${path}\n\nBye`, [{ path }])).toBe("Done.\n\nBye");
+  expect(withoutSentFiles(`Done.\n\nA $& (b)\nsecond\nAttached file: ${path}`, [{ path, caption: "A $& (b)\nsecond" }])).toBe("Done.");
+});
+
+test("several sent files are removed", () => {
+  const files = [
+    { path: `${DIR}/5-0.png`, caption: "Home" },
+    { path: `${DIR}/5-1.pdf`, caption: "" },
+  ];
+  const text = `Done.\n\nHome\nAttached file: ${DIR}/5-0.png\n\nAttached file: ${DIR}/5-1.pdf`;
+  expect(withoutSentFiles(text, files)).toBe("Done.");
+});
+
+test("caption wording elsewhere and unsent files stay", () => {
+  const path = `${DIR}/5-0.png`;
+  const other = `Other\nAttached file: ${DIR}/5-1.png`;
+  expect(withoutSentFiles(`Home\n\nHome\nAttached file: ${path}\n\n${other}`, [{ path, caption: "Home" }])).toBe(`Home\n\n${other}`);
+  expect(withoutSentFiles(`${other}\n`, [{ path, caption: "Home" }])).toBe(`${other}\n`);
 });
 
 test("context lists saved paths and failures", () => {

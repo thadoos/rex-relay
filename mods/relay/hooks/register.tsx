@@ -1,6 +1,6 @@
 import { atom, read, update } from "claude-code";
 import type { EngineInterface, PromptSubmitAttachment, Register } from "claude-code";
-import { attachmentsDir, contextFor, expired, fileNameFor, isInFolder, isListedIn, withoutAttachmentLines } from "./attachments";
+import { attachmentsDir, contextFor, expired, fileNameFor, isInFolder, isListedIn, withoutAttachmentLines, withoutSentFiles } from "./attachments";
 import { deleteReports, loadWorkers, sweepReports, writeNote } from "./files";
 import { drawable, drawPanel, HOME_VIEW, type Actions, type CatchUp, type View } from "./panel";
 import { boardRows, describeWorker, isOpen, listedReports, type SharedFile, type Worker } from "./reports";
@@ -322,7 +322,7 @@ export const register: Register = (on, options) => {
     const toSend =
       isReport && session.isRemote
         ? await sharedFiles($, name)
-            .then((shared) => shared.map(({ file }) => file.path).filter((path) => isListedIn(e.text, path)))
+            .then((shared) => shared.map(({ file }) => file).filter((file) => isListedIn(e.text, file.path)))
             .catch(() => [])
         : [];
     if (isReport) {
@@ -332,13 +332,13 @@ export const register: Register = (on, options) => {
         if (display === "panel" && toSend.length === 0) return { consumed: "shown in the reports panel" };
       }
     }
-    const requests = [...(isReport && display === "retype" ? [RETYPE_REQUEST] : []), ...(toSend.length > 0 ? [filesRequest(toSend)] : [])];
+    const requests = [...(isReport && display === "retype" ? [RETYPE_REQUEST] : []), ...(toSend.length > 0 ? [filesRequest(toSend.map((file) => file.path))] : [])];
     const given = requests.length > 0 ? { ...e, text: e.text.replace(ENVELOPE_END, (end) => `\n\n${requests.join("\n\n")}${end}`) } : e;
     if (isReport && display === "retype") return next(given);
     const result = await next(given);
     if (isReport && asReply && result.consumed === undefined) {
       const source = toSend.length > 0 ? e.text : result.text;
-      pending.push(unescapeTags(WRAPPER.exec(source)?.[1] ?? source));
+      pending.push(withoutSentFiles(unescapeTags(WRAPPER.exec(source)?.[1] ?? source), toSend));
       if (toSend.length > 0) awaitsFiles = true;
     }
     return result;
