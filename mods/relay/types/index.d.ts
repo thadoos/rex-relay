@@ -10,6 +10,7 @@ export type CatchUp = { at: number; sections: { worker: string; text: string }[]
 declare module "claude-code" {
   interface McpToolInputs {
     "mcp__relay-view__open_reports": { worker?: string };
+    "mcp__relay-view__shared_images": { worker?: string };
     "mcp__relay-view__show_catch_up": { sections: CatchUp["sections"] };
     "mcp__relay-view__clear_reports": { worker: string };
   }

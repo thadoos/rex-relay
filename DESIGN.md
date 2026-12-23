@@ -87,7 +87,11 @@ All under `~/.claude/relay/` unless noted.
 - `mods/relay` saves each attachment of a typed prompt to `~/.claude/relay-attachments/` and lists the paths in the relay model's context. Workers launch with `--add-dir` for that folder.
 - The relay prompt adds one `Attached file: <path>` line per file to what it forwards. This relies on the model; nothing enforces it.
 - The `SendMessage` confirm ignores trailing lines that name a file in that folder with a generated name, so forwarding attachments does not ask. The model could name an earlier saved file without a confirm.
-- Files older than 7 days are deleted at relay start and after each save. Items over 4 MiB are not saved, and the user is told.
+- Files older than 7 days are deleted at relay start and after each save, with age taken from the timestamp in the name. Items that cannot be saved are reported to the user.
+- A worker's `share_image` checks the file's signature, copies it to the attachments folder and adds an `Attached file:` line to the report.
+- When the last typed prompt came from Remote Control, `mods/relay` asks the relay model to call `SendUserFile`, and denies that tool for any path no report shared.
+- A mod's own `$.tool.call` uploads the file but the phone shows nothing (tested 2026-12-23 on 2.1.357), so the model has to make the call.
+- `shared_images` lists images from every stored report, finished ones included, so the relay can resend one after a restart.
 
 ## Relay prompt rules
 

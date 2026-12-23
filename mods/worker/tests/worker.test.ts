@@ -4,7 +4,7 @@ type Sent = { to: string; text: string };
 
 const DIR = "/home/u/.claude/relay-reports/me/api";
 
-const world = (on: any, replies: string[] = [], options: { isDelivered?: boolean; verdicts?: string[] } = {}) => {
+const world = (on: any, replies: string[] = [], options: { isDelivered?: boolean; verdicts?: string[]; bytes?: string } = {}) => {
   const sent: Sent[] = [];
   const files = new Map<string, string>();
   const labelled: string[] = [];
@@ -13,7 +13,7 @@ const world = (on: any, replies: string[] = [], options: { isDelivered?: boolean
     files.set(e.path, e.text);
     return { value: undefined };
   });
-  on("fs.read", (_: unknown, e: { path: string }) => ({ value: files.get(e.path) }));
+  on("fs.read", (_: unknown, e: { path: string; as?: string }) => ({ value: e.as === "bytes" ? { base64: options.bytes } : files.get(e.path) }));
   on("fs.list", (_: unknown, e: { path: string }) => ({
     value: [...files.keys()].filter((path) => path.startsWith(`${e.path}/`)).map((path) => ({ name: path.slice(e.path.length + 1), kind: "file", size: 1, mtimeMs: 0, isLink: false })),
   }));
@@ -208,6 +208,37 @@ test("a question followed by an empty final step is still classified", async ($,
   await complete($, "");
   expect(labelled.length).toBe(1);
   expect(reports()[0].state).toBe("needs-you");
+});
+
+const sharing = (on: any, bytes: string) => {
+  const held = world(on, [], { bytes });
+  const copied: { from: string; to: string }[] = [];
+  on("fs.stat", (_: unknown, e: { path: string }) => ({ value: { kind: "file", size: 1, mtimeMs: 0, isLink: false, realPath: e.path } }));
+  on("fs.copy", (_: unknown, e: { from: string; to: string }) => {
+    copied.push(e);
+    return { value: undefined };
+  });
+  return { ...held, copied };
+};
+
+const share = ($: any) => $.tool.call({ tool: "mcp__relay-worker__share_image", path: "/tmp/shot.png", caption: "Home" });
+
+test("a shared image is listed once, in this turn's report", async ($, on) => {
+  const { sent, copied } = sharing(on, "iVBORw0KGgoAAAAN");
+  await share($);
+  await complete($, "here");
+  await complete($, "more");
+  expect(sent[0]?.text).toMatch(/Home\nAttached file: \/home\/u\/\.claude\/relay-attachments\/1000-\d+\.png$/);
+  expect(sent[1]?.text).not.toContain("Attached file:");
+  expect(copied.length).toBe(1);
+});
+
+test("a file that is not an image is not shared or copied", async ($, on) => {
+  const { sent, copied } = sharing(on, "aGVsbG8gd29ybGQh");
+  expect(JSON.stringify(await share($))).toContain("not a PNG, JPEG, GIF or WebP image");
+  await complete($, "here");
+  expect(copied).toEqual([]);
+  expect(sent[0]?.text).not.toContain("Attached file:");
 });
 
 test("a stopped worker writes nothing more", async ($, on) => {

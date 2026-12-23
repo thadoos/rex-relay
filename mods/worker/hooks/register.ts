@@ -1,10 +1,12 @@
 import type { EngineInterface, Register } from "claude-code";
 import { CLASSIFY_RULES, classifyRequest, parseVerdict, shortSummary, type Verdict } from "./classify";
+import { imageLines, shareImage, type SharedImage } from "./images";
 import { TITLE_RULES, askDetail, formatReport, parseTitle, shortTitle, titleRequest, turnParts, unwrapPeer } from "./report";
 import { loadReports, newReportId, reportsDir, resolveReports, writeReport, writeStatus, type ReportState } from "./store";
 
 const TYPED = new Set(["composer", "bridge", "sdk"]);
 const BLOCKED = new Set(["permission prompt", "input needed", "sandbox request", "goal proposal", "worker request"]);
+const SHARE_IMAGE = "mcp__relay-worker__share_image";
 
 type State = {
   prompts: string[];
@@ -14,6 +16,7 @@ type State = {
   relayAddress?: string;
   ask?: { tool: string; input: unknown };
   waiting: boolean;
+  images: SharedImage[];
 };
 
 async function identity($: EngineInterface) {
@@ -118,7 +121,35 @@ async function errorText($: EngineInterface): Promise<string | undefined> {
 }
 
 export const register: Register = (on) => {
-  const state: State = { prompts: [], said: [], sequence: 0, blocks: [], waiting: false };
+  const state: State = { prompts: [], said: [], sequence: 0, blocks: [], waiting: false, images: [] };
+
+  on("session.start", async ($, e, next) => {
+    if (await identity($)) {
+      await $.tool.register({
+        name: "share_image",
+        description: "Show the user an image file, such as a screenshot, with your reply. It reaches their phone when they are away from the desk. Use it when they ask to see something or when a picture shows the result better than words. Anything shared may be uploaded, so never share an image that shows secrets.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            path: { type: "string", description: "Absolute path of a PNG, JPEG, GIF or WebP file" },
+            caption: { type: "string", description: "One short line saying what the image shows" },
+          },
+          required: ["path"],
+        },
+        isDeferred: false,
+      });
+    }
+    return next(e);
+  });
+
+  on("tool.run", { tool: SHARE_IMAGE }, async ($, e) => {
+    try {
+      state.images.push(await shareImage($, String(e.path ?? ""), String(e.caption ?? "")));
+      return { result: "Shared. The user gets the image with your reply when this turn ends." };
+    } catch (error) {
+      return { deny: `Not shared: ${error instanceof Error ? error.message : String(error)}` };
+    }
+  });
 
   on("prompt.submit", ($, e, next) => {
     if (TYPED.has(e.origin.kind) && !e.command && !e.text.startsWith("/")) {
@@ -169,7 +200,7 @@ export const register: Register = (on) => {
       : undefined;
     const blocks = state.blocks.splice(0);
     const hasText = [e.answer, ...blocks].some((block) => block.trim() !== "");
-    const parts = turnParts(who.worker, { reason: e.reason, answer: e.answer, detail }, blocks);
+    const parts = [...turnParts(who.worker, { reason: e.reason, answer: e.answer, detail }, blocks), ...state.images.splice(0).map(imageLines)];
     const title = await currentTitle($, state);
     await safely($, () => recordTurn($, state, who, title, e.reason, hasText, parts));
     await safely($, async () => writeStatus($, await reportsDir($, who.relay, who.worker), false));

@@ -1,5 +1,5 @@
 import { expect, test } from "claude-code/testing";
-import { contextFor, expired, fileNameFor, withoutAttachmentLines } from "../hooks/attachments";
+import { contextFor, expired, fileNameFor, imagesIn, withoutAttachmentLines } from "../hooks/attachments";
 
 const DAY = 86_400_000;
 const DIR = "/home/u/.claude/relay-attachments";
@@ -19,6 +19,27 @@ test("only files older than 7 days expire", () => {
     { name: "folder", kind: "dir", mtimeMs: 0 },
   ];
   expect(expired(entries, 8 * DAY)).toEqual(["old"]);
+});
+
+test("a generated name's time counts over the mtime", () => {
+  const entries = [
+    { name: `${8 * DAY}-1.png`, kind: "file", mtimeMs: 0 },
+    { name: "0-1.png", kind: "file", mtimeMs: 8 * DAY },
+  ];
+  expect(expired(entries, 8 * DAY)).toEqual(["0-1.png"]);
+});
+
+test("images named in the folder are found once each", () => {
+  const text = [
+    `Attached file: ${DIR}/5-0.png`,
+    `Attached file: ${DIR}/5-1.jpg`,
+    `Attached file: ${DIR}/5-0.png`,
+    `Attached file: ${DIR}/5-2.pdf`,
+    `Attached file: ${DIR}/../5-3.png`,
+    "Attached file: /tmp/5-4.png",
+    `Attached file: ${DIR}/5-5.png and more`,
+  ].join("\n");
+  expect(imagesIn(text, DIR)).toEqual([`${DIR}/5-0.png`, `${DIR}/5-1.jpg`]);
 });
 
 test("context lists saved paths and failures", () => {

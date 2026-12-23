@@ -1,6 +1,6 @@
 import { atom, read, update } from "claude-code";
 import type { EngineInterface, PromptSubmitAttachment, Register } from "claude-code";
-import { attachmentsDir, contextFor, expired, fileNameFor, withoutAttachmentLines } from "./attachments";
+import { attachmentsDir, captionOf, contextFor,expired, fileNameFor, imagesIn, withoutAttachmentLines } from "./attachments";
 import { deleteReports, loadWorkers, sweepReports, writeNote } from "./files";
 import { drawable, drawPanel, HOME_VIEW, type Actions, type CatchUp, type View } from "./panel";
 import { boardRows, describeWorker, isOpen, listedReports, type Worker } from "./reports";
@@ -23,10 +23,14 @@ const NOT_CONFIRMED = "The user did not confirm this start. Do not retry; tell t
 const SEND_NOT_CONFIRMED = "The user did not confirm this send. Do not retry; tell them what you wanted to send.";
 const SEND_HAS_HIDDEN = "Not sent: the recipient or message has hidden characters, so the user did not confirm it. Do not retry; tell them what you wanted to send.";
 const OPEN_REPORTS = "mcp__relay-view__open_reports";
+const SHARED_IMAGES = "mcp__relay-view__shared_images";
 const SHOW_CATCH_UP = "mcp__relay-view__show_catch_up";
 const CLEAR_REPORTS = "mcp__relay-view__clear_reports";
 const POLL_MS = 3000;
 const TYPED_KEPT = 5;
+const IMAGE_NOT_SHARED = "Only images a worker shared in a report can be sent. Do not retry.";
+const imagesRequest = (paths: readonly string[]) =>
+  `[relay view] The user is on their phone and cannot see these images. Call SendUserFile once with these files, status "normal" and display "render":\n${paths.join("\n")}`;
 
 const board = atom({ plugin: "relay-view", key: "board" } as const, [] as Worker[], { shape: "board-1" });
 const view = atom({ plugin: "relay-view", key: "view" } as const, HOME_VIEW, { shape: "view-2" });
@@ -71,14 +75,35 @@ const sweep = async ($: EngineInterface) => {
   }
 };
 
+const readMedia = async ($: EngineInterface, id: string) => {
+  const slices: string[] = [];
+  let offset = 0;
+  while (true) {
+    const media = await $.prompt.media({ id, offset });
+    if (media.deny !== undefined) throw new Error(media.deny);
+    if (media.unreadable !== undefined) throw new Error(media.unreadable);
+    slices.push(media.base64);
+    if (media.next === undefined) return { mediaType: media.mediaType, base64: slices.join("") };
+    offset = media.next;
+  }
+};
+
+const sharedImages = async ($: EngineInterface, text: string) => {
+  const home = await $.env.get("HOME");
+  if (!home) return [];
+  const found: string[] = [];
+  for (const path of imagesIn(text, attachmentsDir(home))) {
+    const file = await $.fs.stat(path).catch(() => undefined);
+    if (file?.kind === "file" && !file.isLink) found.push(path);
+  }
+  return found;
+};
+
 const saveAttachment = async ($: EngineInterface, id: string | undefined, index: number) => {
   const home = await $.env.get("HOME");
   if (!home) throw new Error("HOME is not set");
   if (!id) throw new Error("it has no id");
-  const media = await $.prompt.media({ id });
-  if (media.deny !== undefined) throw new Error(media.deny);
-  if (media.unreadable !== undefined) throw new Error(media.unreadable);
-  if (media.next !== undefined) throw new Error("it is larger than 4 MiB");
+  const media = await readMedia($, id);
   const name = fileNameFor(media.mediaType, await $.clock.now(), index);
   if (!name) throw new Error(`${media.mediaType} is not a supported type`);
   const path = `${attachmentsDir(home)}/${name}`;
@@ -111,6 +136,15 @@ type Session = {
   writing: Promise<unknown>;
   lastRead?: { at: number; ids: Map<string, string[]> };
   unviewed?: string[];
+  shared: Set<string>;
+};
+
+const areShared = async ($: EngineInterface, session: Session, files: readonly string[]) => {
+  if (files.length === 0) return false;
+  if (files.every((file) => session.shared.has(file))) return true;
+  const reports = (await loadWorkers($)).flatMap((worker) => worker.reports);
+  for (const path of await sharedImages($, reports.map((report) => report.body).join("\n"))) session.shared.add(path);
+  return files.every((file) => session.shared.has(file));
 };
 
 async function refresh($: EngineInterface, session: Session) {
@@ -276,24 +310,32 @@ export const register: Register = (on, options) => {
   const pending: string[] = [];
   let isReportTurn = false;
   let isUserWaiting = false;
-  const session: Session = { drafts: new Map(), isSending: false, isDismissed: false, isPlaced: true, isRemote: false, writing: Promise.resolve() };
+  let awaitsImages = false;
+  const session: Session = { drafts: new Map(), isSending: false, isDismissed: false, isPlaced: true, isRemote: false, writing: Promise.resolve(), shared: new Set() };
   const typed: string[] = [];
 
   on("session.receive", async ($, e, next) => {
     const isReport = e.agentId === undefined && e.origin.kind === "peer" && e.origin.plugin === "relay-worker";
+    const shared = isReport ? await sharedImages($, e.text).catch(() => []) : [];
+    for (const path of shared) session.shared.add(path);
+    const toSend = session.isRemote ? shared : [];
     if (isReport) {
       const header = HEADER.exec(unescapeTags(WRAPPER.exec(e.text)?.[1] ?? e.text))?.[1] ?? "";
       const name = SENDER_NAME.exec(e.text)?.[1] || HEADER_NAME.exec(header)?.[1] || "";
       const isStored = await remember($, session, name, SENDER_ADDRESS.exec(e.text)?.[1] ?? "").catch(() => false);
       if (isStored) {
         await open($, session);
-        if (display === "panel") return { consumed: "shown in the reports panel" };
+        if (display === "panel" && toSend.length === 0) return { consumed: "shown in the reports panel" };
       }
     }
-    if (isReport && display === "retype") return next({ ...e, text: e.text.replace(ENVELOPE_END, `\n\n${RETYPE_REQUEST}$&`) });
-    const result = await next(e);
+    const requests = [...(isReport && display === "retype" ? [RETYPE_REQUEST] : []), ...(toSend.length > 0 ? [imagesRequest(toSend)] : [])];
+    const given = requests.length > 0 ? { ...e, text: e.text.replace(ENVELOPE_END, (end) => `\n\n${requests.join("\n\n")}${end}`) } : e;
+    if (isReport && display === "retype") return next(given);
+    const result = await next(given);
     if (isReport && asReply && result.consumed === undefined) {
-      pending.push(unescapeTags(WRAPPER.exec(result.text)?.[1] ?? result.text));
+      const source = toSend.length > 0 ? e.text : result.text;
+      pending.push(unescapeTags(WRAPPER.exec(source)?.[1] ?? source));
+      if (toSend.length > 0) awaitsImages = true;
     }
     return result;
   });
@@ -305,6 +347,13 @@ export const register: Register = (on, options) => {
     await $.tool.register({
       name: "open_reports",
       description: "Read the worker reports that still need the user, for one worker or all",
+      inputSchema: { type: "object", properties: { worker: { type: "string" } } },
+      isDeferred: false,
+      isReadOnly: true,
+    });
+    await $.tool.register({
+      name: "shared_images",
+      description: "List the images workers shared in their reports, finished ones included, newest first, with captions and paths",
       inputSchema: { type: "object", properties: { worker: { type: "string" } } },
       isDeferred: false,
       isReadOnly: true,
@@ -368,6 +417,7 @@ export const register: Register = (on, options) => {
   );
 
   on("tool.check", { tool: OPEN_REPORTS }, () => ({ decision: "allow" as const }));
+  on("tool.check", { tool: SHARED_IMAGES }, () => ({ decision: "allow" as const }));
   on("tool.check", { tool: SHOW_CATCH_UP }, () => ({ decision: "allow" as const }));
   on("tool.check", { tool: CLEAR_REPORTS }, () => ({ decision: "allow" as const }));
 
@@ -378,6 +428,22 @@ export const register: Register = (on, options) => {
     session.lastRead = { at: await $.clock.now(), ids };
     if (!workers.length) return { result: name ? `${name} has no reports.` : "Nothing needs the user." };
     return { result: workers.map(describeWorker).join("\n\n") };
+  });
+
+  on("tool.run", { tool: SHARED_IMAGES }, async ($, e) => {
+    const name = String(e.worker ?? "");
+    const reports = (await loadWorkers($))
+      .filter((worker) => !name || worker.name === name)
+      .flatMap((worker) => worker.reports.map((report) => ({ worker: worker.name, report })))
+      .sort((a, b) => b.report.at - a.report.at);
+    const found: string[] = [];
+    for (const { worker, report } of reports) {
+      for (const path of await sharedImages($, report.body)) {
+        const about = [report.title, captionOf(report.body, path)].filter(Boolean).join(" - ");
+        found.push(`[${worker}] ${about}\nAttached file: ${path}`);
+      }
+    }
+    return { result: found.join("\n\n") || "No shared images." };
   });
 
   on("tool.run", { tool: SHOW_CATCH_UP }, async ($, e) => {
@@ -461,6 +527,10 @@ export const register: Register = (on, options) => {
     return next(e);
   }).catch(($, e, next) => (next.called ? next(e) : { deny: SEND_NOT_CONFIRMED }));
 
+  on("tool.call", { tool: "SendUserFile" }, async ($, e, next) =>
+    (await areShared($, session, e.files)) ? next(e) : { deny: IMAGE_NOT_SHARED },
+  ).catch(($, e, next) => (next.called ? next(e) : { deny: IMAGE_NOT_SHARED }));
+
   on("turn.start", ($, e, next) => {
     if (e.agentId === undefined) isReportTurn = pending.length > 0 && WRAPPER.test(e.text);
     return next(e);
@@ -468,9 +538,10 @@ export const register: Register = (on, options) => {
 
   on("turn.step", async function* ($, e, next) {
     if (e.agentId !== undefined) return yield* next(e);
-    const skipsModel = isReportTurn && e.index === 0 && !isUserWaiting && pending.length > 0;
+    const skipsModel = isReportTurn && e.index === 0 && !isUserWaiting && !awaitsImages && pending.length > 0;
     isUserWaiting = false;
     if (pending.length === 0) return yield* next(e);
+    awaitsImages = false;
     const text = pending.splice(0).join("\n\n");
     if (!skipsModel) {
       yield { kind: "text", index: 0, text: `${text}\n\n` };

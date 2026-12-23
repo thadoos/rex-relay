@@ -72,7 +72,9 @@ Say things in plain words:
 
 Your words are forwarded as typed. To address one of several workers, name it, for example `web-2: also update the docs`.
 
-Images (PNG, JPEG, GIF, WebP) and PDFs you attach are saved to `~/.claude/relay-attachments`, and the worker gets `Attached file: <path>` lines after your message. The limit is 4 MiB per file; you are told if one was not saved. Saved files are deleted after 7 days.
+Images (PNG, JPEG, GIF, WebP) and PDFs you attach are saved to `~/.claude/relay-attachments`, and the worker gets `Attached file: <path>` lines after your message. You are told if one was not saved. Saved files are deleted after 7 days.
+
+Workers can show you images with their share_image tool. The report lists the file path, and if your last message came from your phone (Remote Control), the relay also sends the image there, which uploads it through Anthropic. You can also ask to see an image from an earlier report.
 
 ### Reports
 
