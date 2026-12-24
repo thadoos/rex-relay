@@ -7,6 +7,7 @@ export type Worker = {
   startedAt: string;
   model?: string;
   effort?: string;
+  remote?: boolean;
 };
 export type Workers = Record<string, Worker>;
 

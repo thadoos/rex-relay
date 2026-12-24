@@ -51,6 +51,7 @@ Say things in plain words:
 | Start a worker | "in web, fix the header" |
 | An extra worker | "start a new one in web for the tests" |
 | Pick model or effort (new workers only) | "start a worker in api on opus, high effort: ..." |
+| Keep a new worker off your phone | "start a local-only worker in api: ..." |
 | Check on workers | "what's going on?" |
 | See a terminal's output | "show the logs of api" (last 100 lines, up to 500) |
 | Show a pane | "focus api", "show the one waiting for approval" |
@@ -63,6 +64,7 @@ Say things in plain words:
 - With no worker in the repo, the relay starts one. With one, it sends your message there; a busy worker picks it up between steps. With several, it asks which.
 - Workers are named after the repo: `web`, `web-2`, and so on. Each repo gets a Rex session with the same name.
 - For a running worker, change model or effort by typing `/model` or `/effort` in its tab.
+- New workers start with Remote Control on, so you can open them in the Claude app and answer their prompts from your phone. Turn it off for one worker by asking, or for a repo or all repos with `relay-repos defaults --remote off`. For a running worker, type `/remote-control` in its tab.
 - Layout requests only change what is shown. "show all workers" needs at least two.
 - If focusing a pane does not switch the Rex window to it, turn on Remote Control in Rex Settings under General.
 - A stopped worker's conversation is kept: `claude --resume <name>` reopens it. A worker resumed this way no longer reports to the relay.
@@ -74,7 +76,7 @@ Your words are forwarded as typed. To address one of several workers, name it, f
 
 Images (PNG, JPEG, GIF, WebP) and PDFs you attach are saved to `~/.claude/relay-attachments`, and the worker gets `Attached file: <path>` lines after your message. You are told if one was not saved. Saved files are deleted after 7 days.
 
-Workers can show you files with their share_file tool: screenshots, short recordings, PDFs, HTML, Markdown, text, CSV and zip. The relay sends each file to you in the chat, on your phone and at your desk, which uploads it through Anthropic, and leaves the file's caption and path out of the reply it shows. You can also ask for a file from an earlier report. Files outside the project (its git worktrees included) and temp folders need your approval, and links, secret-looking names, text that looks like it holds secrets and zips with secret-looking file names are refused.
+Workers can show you files with their share_file tool: screenshots, short recordings, PDFs, HTML, Markdown, text, CSV and zip. The relay sends each file to you in the chat, on your phone and at your desk, which uploads it through Anthropic, and leaves the file's caption and path out of the reply it shows. You can also ask for a file from an earlier report. Files outside the project (its git worktrees included) and temp folders need your approval, and links, secret-looking names, text that looks like it holds secrets and zips with secret-looking file names are refused. Zips always need your approval, since the contents of files inside them are not checked.
 
 ### Reports
 
@@ -101,7 +103,7 @@ relay-repos ls
 relay-repos cmd add <name> <command> [--repo <repo>]
 relay-repos cmd rm <name> [--repo <repo>]
 relay-repos cmd ls [--repo <repo>]
-relay-repos defaults [--repo <repo>] [--model <model>] [--effort <level>] [--clear]
+relay-repos defaults [--repo <repo>] [--model <model>] [--effort <level>] [--remote <on|off>] [--clear]
 ```
 
 - `add` defaults to the current folder and registers the git root if there is one.
@@ -131,13 +133,13 @@ relay-repos defaults [--repo <repo>] [--model <model>] [--effort <level>] [--cle
 
 Only `path` is required.
 
-`defaults.json`, next to it, sets the model and effort for all repos:
+`defaults.json`, next to it, sets the model, effort and Remote Control for all repos:
 
 ```json
-{ "model": "sonnet", "effort": "medium" }
+{ "model": "sonnet", "effort": "medium", "remote": true }
 ```
 
-Effort is `low`, `medium`, `high`, `xhigh` or `max`. A new worker uses what you name in the request, else the repo's setting, else `defaults.json`, else Claude Code's default.
+Effort is `low`, `medium`, `high`, `xhigh` or `max`. A new worker uses what you name in the request, else the repo's setting, else `defaults.json`, else Claude Code's default. Remote Control is on unless one of these sets `remote` to `false`.
 
 ### Settings in `/config` (in the relay)
 
@@ -165,7 +167,7 @@ Effort is `low`, `medium`, `high`, `xhigh` or `max`. A new worker uses what you 
 
 The relay asks you to confirm with a question, which you can also answer from your phone through Remote Control:
 
-- starting a worker (shows the instruction, and any model or effort named)
+- starting a worker (shows the instruction, and any model, effort or Remote Control choice named)
 - sending a message that is not exactly one of your last 5 prompts (a leading worker name and attachment lines are ignored). Each prompt covers one send.
 - registering a repo
 - running a command that is not saved for the repo (run once, or run and save)

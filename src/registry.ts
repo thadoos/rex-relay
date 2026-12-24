@@ -4,7 +4,7 @@ import { basename } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-export type Repo = { path: string; desc?: string; commands?: Record<string, string>; model?: string; effort?: Effort };
+export type Repo = { path: string; desc?: string; commands?: Record<string, string>; model?: string; effort?: Effort; remote?: boolean };
 export type Registry = Record<string, Repo>;
 export type AddRequest = { path: string; name?: string; desc?: string };
 

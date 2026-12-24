@@ -3,7 +3,7 @@ import { saveStore } from "./store.ts";
 
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof EFFORTS)[number];
-export type WorkerDefaults = { model?: string; effort?: Effort };
+export type WorkerDefaults = { model?: string; effort?: Effort; remote?: boolean };
 
 const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._[\]-]*$/;
 
@@ -13,8 +13,8 @@ export function settingsError(model?: string, effort?: string): string | null {
   return null;
 }
 
-export const settingsLabel = (model?: string, effort?: string) =>
-  [model, effort && `effort ${effort}`].filter(Boolean).join(", ");
+export const settingsLabel = (model?: string, effort?: string, remote?: boolean) =>
+  [model, effort && `effort ${effort}`, remote !== undefined && `Remote Control ${remote ? "on" : "off"}`].filter(Boolean).join(", ");
 
 export function loadDefaults(file: string): WorkerDefaults {
   if (!existsSync(file)) return {};

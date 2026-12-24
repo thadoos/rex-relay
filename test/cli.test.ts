@@ -127,6 +127,19 @@ test("defaults --clear removes the relay-wide or one repo's defaults", () => {
   assert.match(cli(home, repo, "defaults").out, /Claude Code default/);
 });
 
+test("defaults --remote turns Remote Control off and on, and --clear removes it", () => {
+  const { home, repo } = setup();
+  const off = cli(home, repo, "defaults", "--remote", "off");
+  assert.equal(off.code, 0, off.out);
+  assert.deepEqual(readDefaults(home), { remote: false });
+  assert.match(cli(home, repo, "defaults").out, /Remote Control off/);
+  assert.equal(cli(home, repo, "defaults", "--remote", "on").code, 0);
+  assert.deepEqual(readDefaults(home), { remote: true });
+  assert.equal(cli(home, repo, "defaults", "--remote", "maybe").code, 1);
+  assert.equal(cli(home, repo, "defaults", "--clear").code, 0);
+  assert.deepEqual(readDefaults(home), {});
+});
+
 test("defaults refuses an unknown effort or a model that looks like a flag", () => {
   const { home, repo } = setup();
   assert.equal(cli(home, repo, "defaults", "--effort", "huge").code, 1);

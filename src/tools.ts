@@ -291,7 +291,7 @@ export function makeTools(deps: ToolDeps) {
       });
     }),
 
-    start: serial(async (req: { repo: string; instruction: string; model?: string; effort?: Effort }) => {
+    start: serial(async (req: { repo: string; instruction: string; model?: string; effort?: Effort; remote?: boolean }) => {
       const { repo, instruction } = req;
       const reg = loadRegistry(registryPath);
       if (!reg[repo]) {
@@ -301,6 +301,7 @@ export function makeTools(deps: ToolDeps) {
       const defaults = loadDefaults(defaultsFile(deps.home));
       const model = req.model ?? reg[repo].model ?? defaults.model;
       const effort = req.effort ?? reg[repo].effort ?? defaults.effort;
+      const remote = req.remote ?? reg[repo].remote ?? defaults.remote ?? true;
       const invalid = settingsError(model, effort);
       if (invalid) throw new Error(invalid);
       const { workers, opened } = await track();
@@ -315,6 +316,7 @@ export function makeTools(deps: ToolDeps) {
         deps.claudeBin ?? "claude", "--no-chrome", "--name", name,
         ...(model ? ["--model", model] : []),
         ...(effort ? ["--effort", effort] : []),
+        ...(remote ? ["--remote-control", name] : []),
         "--add-dir", attachmentsDir,
         "--plugin-dir", WORKER_MOD,
         "--settings", workerSettings(deps.relayName ?? "me", name),
@@ -328,12 +330,12 @@ export function makeTools(deps: ToolDeps) {
       );
       saveWorkers(workersPath, {
         ...workers,
-        [name]: { repo, blockId, instruction, startedAt: new Date().toISOString(), model, effort },
+        [name]: { repo, blockId, instruction, startedAt: new Date().toISOString(), model, effort, remote },
       });
       const warning = siblings.length
         ? ` Note: ${siblings.join(", ")} also work in this repo and share the same checkout.`
         : "";
-      const settings = settingsLabel(model, effort);
+      const settings = settingsLabel(model, effort, remote ? undefined : false);
       return `started ${name} in ${repo} (tab ${name} in the ${repo} Rex session)${settings ? ` on ${settings}` : ""}.${warning}`;
     }),
 
@@ -346,7 +348,7 @@ export function makeTools(deps: ToolDeps) {
         .map((n) => {
           const w = workers[n];
           const preview = w.instruction.length > INSTRUCTION_PREVIEW ? `${w.instruction.slice(0, INSTRUCTION_PREVIEW)}...` : w.instruction;
-          const settings = settingsLabel(w.model, w.effort);
+          const settings = settingsLabel(w.model, w.effort, w.remote === false ? false : undefined);
           return `${n} (${w.repo}${settings ? `, ${settings}` : ""}): ${describe(n, live.find((s) => s.name === n))}\n  started with: ${preview.replace(/\n/g, " ")}`;
         })
         .join("\n");

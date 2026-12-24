@@ -542,7 +542,7 @@ export const register: Register = (on, options) => {
   on("tool.call", { tool: "mcp__relay__start" }, async ($, e, next) => {
     if (isBypassed) return next(e);
     if ([e.repo, e.instruction, e.model, e.effort].some((value) => HIDDEN.test(String(value ?? "")))) return { deny: HAS_HIDDEN };
-    const settings = [e.model && `\nModel: ${e.model}`, e.effort && `\nEffort: ${e.effort}`].filter(Boolean).join("");
+    const settings = [e.model && `\nModel: ${e.model}`, e.effort && `\nEffort: ${e.effort}`, e.remote !== undefined && `\nRemote Control: ${e.remote ? "on" : "off"}`].filter(Boolean).join("");
     const question = `Start a worker in ${e.repo} with this instruction: "${e.instruction}"${settings}\n\nStart it?`;
     if (!(await confirmed($, question, "Start"))) return { deny: NOT_CONFIRMED };
     return next(e);

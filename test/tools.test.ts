@@ -1010,6 +1010,24 @@ test("start falls back to the repo's defaults, then the relay-wide defaults", as
   assert.deepEqual(api.slice(4, 8), ["--model", "sonnet", "--effort", "high"]);
 });
 
+test("a worker starts with Remote Control on unless the request, repo or defaults turn it off", async () => {
+  const s = setup();
+  const argvOf = (name: string) => [...s.windows.values()].map((p) => p.argv).find((argv) => argv[argv.indexOf("--name") + 1] === name)!;
+  await s.tools.start({ repo: "api", instruction: "a" });
+  const flag = argvOf("api").indexOf("--remote-control");
+  assert.deepEqual(argvOf("api").slice(flag, flag + 2), ["--remote-control", "api"]);
+  assert.match(await s.tools.start({ repo: "api", instruction: "b", remote: false }), /Remote Control off/);
+  assert.ok(!argvOf("api-2").includes("--remote-control"));
+  saveRegistry(join(s.home, "repos.json"), { ...loadRegistry(join(s.home, "repos.json")), web: { path: "/code/web", remote: false } });
+  await s.tools.start({ repo: "web", instruction: "c" });
+  assert.ok(!argvOf("web").includes("--remote-control"));
+  await s.tools.start({ repo: "web", instruction: "d", remote: true });
+  assert.ok(argvOf("web-2").includes("--remote-control"));
+  writeFileSync(join(s.home, "defaults.json"), JSON.stringify({ remote: false }));
+  await s.tools.start({ repo: "api", instruction: "e" });
+  assert.ok(!argvOf("api-3").includes("--remote-control"));
+});
+
 test("start with no defaults passes no model or effort", async () => {
   const s = setup();
   await s.tools.start({ repo: "api", instruction: "a" });

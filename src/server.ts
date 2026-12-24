@@ -95,9 +95,10 @@ export function createRelayServer(deps: ServerDeps): McpServer {
         instruction: z.string().describe("The user's instruction, verbatim"),
         model: z.string().optional().describe("Model for the worker, only if the user named one (e.g. opus, sonnet, haiku)"),
         effort: z.enum(EFFORTS).optional().describe("Thinking effort for the worker, only if the user named one"),
+        remote: z.boolean().optional().describe("Whether the worker can be opened from the Claude app through Remote Control, only if the user said so: false for a local-only worker"),
       },
     },
-    guarded((a: { repo: string; instruction: string; model?: string; effort?: Effort }) => tools.start(a)),
+    guarded((a: { repo: string; instruction: string; model?: string; effort?: Effort; remote?: boolean }) => tools.start(a)),
   );
   server.registerTool(
     "sessions",

@@ -430,6 +430,12 @@ test("a multi-line instruction is asked about exactly as it will run", async ($,
   expect(started).toEqual([instruction]);
 });
 
+test("a start that turns Remote Control off says so in the question", async ($, on) => {
+  const { asked } = starter(on, "Start");
+  await $.tool.call({ tool: "mcp__relay__start", repo: "api", instruction: "fix it", remote: false });
+  expect(asked).toEqual(['Start a worker in api with this instruction: "fix it"\nRemote Control: off\n\nStart it?']);
+});
+
 test("Start runs the start", async ($, on) => {
   const { asked, started } = starter(on, "Start");
   await start($, "delete the repo");
