@@ -277,6 +277,24 @@ test("run asks again when the folder changed before the answer", async () => {
   assert.deepEqual(typed, []);
 });
 
+test("run asks again when another terminal took over the name", async () => {
+  let pid = 7;
+  const sent: string[] = [];
+  const { ask, question } = await connect(
+    {
+      program: async () => ({ name: "zsh", cwd: "/code/api", pid }),
+      sendText: async (_s, _b, t) => { sent.push(t); },
+      sendKey: async (_s, _b, key) => { sent.push(key); },
+    },
+    { processGroup: async (p) => [{ pid: p, args: "-zsh" }], clock: stillClock },
+  );
+  const first = await ask("run", { pane: "api", command: "npm test" });
+  pid = 8;
+  const again = await ask("answer_question", { id: first, choice: "Run" });
+  assert.match((await question(again)).message, /^Shell: zsh \(pid 8\)$/m);
+  assert.deepEqual(sent, []);
+});
+
 test("interrupt asks again when another program took over", async () => {
   let pid = 7;
   const keys: string[] = [];

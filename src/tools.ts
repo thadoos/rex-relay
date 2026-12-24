@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Claude, LiveSession } from "./claude.ts";
 import { hasChildren as realHasChildren, isMissingSession, processGroup as realProcessGroup, type Process, type Rex, type SessionRef, type SessionRequest, type Side } from "./rex.ts";
-import { isShell, makeTerminal, outputSince, realClock, type Clock } from "./terminal.ts";
+import { expandsHistory, isShell, makeTerminal, outputSince, realClock, type Clock } from "./terminal.ts";
 import { defaultsFile, panesFile, reposFile, workersFile } from "./paths.ts";
 import { loadDefaults, settingsError, settingsLabel, type Effort } from "./worker-settings.ts";
 import { checkCommand, cleanDesc, HIDDEN_CHARS, loadRegistry, NAME_PATTERN, planAdd, planCommand, resolveRepoPath, setCommand, setDesc, updateRegistry } from "./registry.ts";
@@ -273,6 +273,7 @@ export function makeTools(deps: ToolDeps) {
   const typeCommand = serial(async ({ pane, command }: { pane: string; command: string }) => {
     const checked = checkCommand(command);
     if ("error" in checked) return `${checked.error} Nothing run.`;
+    if (expandsHistory(checked.command)) return `The command has a "!" or a leading "^" that the shell can replace with an earlier command, so what runs could differ from what the user confirms. Nothing run.`;
     const found = await typable(pane);
     if (typeof found === "string") return found;
     const { p, now, folder } = found;
@@ -282,6 +283,7 @@ export function makeTools(deps: ToolDeps) {
     const question = [
       `Run this in ${pane}?`,
       `Folder: ${folder}`,
+      `Shell: ${oneLine(now.program.name!)} (pid ${now.program.pid})`,
       `Command: ${checked.command}`,
       "Anything half-typed there is cleared. The output is shown in the relay chat.",
     ].join("\n");

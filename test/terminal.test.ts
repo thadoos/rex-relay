@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { makeTerminal, outputSince } from "../src/terminal.ts";
+import { expandsHistory, makeTerminal, outputSince } from "../src/terminal.ts";
 import type { Process, Program, Rex } from "../src/rex.ts";
 
 const target = { session: "session:s", blockId: "block:1" };
@@ -98,3 +98,26 @@ test("output falls back to the screen when it was cleared", () => {
 test("long output keeps the last lines and says it is cut", () => {
   assert.deepEqual(outputSince("$", "$ seq 4\n1\n2\n3\n4\n$", "seq 4", 2), { text: "4\n$", complete: false });
 });
+
+test("output with a transient prompt starts at the command, even if the output contains it", () => {
+  assert.deepEqual(
+    outputSince("old\n\n~/code\n>", "old\n> ls\napp.js\ndetails.md\n\n~/code\n>", "ls", 100),
+    { text: "> ls\napp.js\ndetails.md\n\n~/code\n>", complete: true },
+  );
+});
+
+test("only new lines are returned when the command is not found", () => {
+  assert.deepEqual(outputSince("secret\n$", "secret\n$ expanded\nout\n$", "abbr", 100), { text: "$ expanded\nout\n$", complete: false });
+});
+
+for (const command of ["sudo !!", "echo !$", "!ls", "^a^b", 'echo "hi!"']) {
+  test(`${command} expands history`, () => {
+    assert.equal(expandsHistory(command), true);
+  });
+}
+
+for (const command of ["[ ! -f x ]", "[ a != b ]", "echo hi!", "npm test"]) {
+  test(`${command} does not expand history`, () => {
+    assert.equal(expandsHistory(command), false);
+  });
+}

@@ -1052,7 +1052,16 @@ test("run clears the line, types the command and returns its output once confirm
   assert.equal(await s.tools.run({ pane: "notes", command: "ls" }), "notes is back at its prompt. Output:\n$ ls\na\n$");
   assert.match(s.prompts[0], /^Command: ls$/m);
   assert.match(s.prompts[0], /^Folder: \/home\/notes$/m);
+  assert.match(s.prompts[0], /^Shell: zsh \(pid 100\)$/m);
   assert.deepEqual(s.ops, ["key block:u1 ctrl+c", "type block:u1 ls", "key block:u1 enter"]);
+});
+
+test("run refuses a command that expands history without asking", async () => {
+  const s = setup({ confirm: true });
+  userPane(s.windows, "block:u1", "notes");
+  assert.match(await s.tools.run({ pane: "notes", command: "sudo !!" }), /Nothing run/);
+  assert.equal(s.prompts.length, 0);
+  assert.deepEqual(s.ops, []);
 });
 
 test("run sends nothing when the confirmation is declined", async () => {

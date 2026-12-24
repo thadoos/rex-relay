@@ -68,7 +68,7 @@ Say things in plain words:
 - For a running worker, change model or effort by typing `/model` or `/effort` in its tab.
 - New workers start with Remote Control on, so you can open them in the Claude app and answer their prompts from your phone. Turn it off for one worker by asking, or for a repo or all repos with `relay-repos defaults --remote off`. For a running worker, type `/remote-control` in its tab.
 - Layout requests only change what is shown. "show all workers" needs at least two.
-- Running in an open terminal needs it at its shell prompt; workers and panes running Claude are refused. A half-typed line is cleared with Ctrl+C first. The relay waits up to 10 seconds, shows at most the last 100 lines and says if the command is still running. Commands are one line, up to 300 characters. Tested with zsh and bash; fish is untested.
+- Running in an open terminal needs it at its shell prompt; workers and panes running Claude are refused. A half-typed line is cleared with Ctrl+C first. The relay waits up to 10 seconds, shows at most the last 100 lines and says if the command is still running. Commands are one line, up to 300 characters, and ones with `!!`-style history expansion are refused. Tested with zsh and bash; fish is untested.
 - If focusing a pane does not switch the Rex window to it, turn on Remote Control in Rex Settings under General.
 - A stopped worker's conversation is kept: `claude --resume <name>` reopens it. A worker resumed this way no longer reports to the relay.
 - Closing the relay does not close workers.
