@@ -74,7 +74,7 @@ Your words are forwarded as typed. To address one of several workers, name it, f
 
 Images (PNG, JPEG, GIF, WebP) and PDFs you attach are saved to `~/.claude/relay-attachments`, and the worker gets `Attached file: <path>` lines after your message. You are told if one was not saved. Saved files are deleted after 7 days.
 
-Workers can show you files with their share_file tool: screenshots, short recordings, PDFs, HTML, Markdown, text, CSV and zip. The relay sends each file to you in the chat, on your phone and at your desk, which uploads it through Anthropic, and leaves the file's caption and path out of the reply it shows. You can also ask for a file from an earlier report. Files outside the project and temp folders need your approval, and links and names that look like secrets are refused.
+Workers can show you files with their share_file tool: screenshots, short recordings, PDFs, HTML, Markdown, text, CSV and zip. The relay sends each file to you in the chat, on your phone and at your desk, which uploads it through Anthropic, and leaves the file's caption and path out of the reply it shows. You can also ask for a file from an earlier report. Files outside the project (its git worktrees included) and temp folders need your approval, and links, secret-looking names, text that looks like it holds secrets and zips with secret-looking file names are refused.
 
 ### Reports
 

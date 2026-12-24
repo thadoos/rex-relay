@@ -213,10 +213,14 @@ test("a question followed by an empty final step is still classified", async ($,
 const PNG = "iVBORw0KGgoAAAAN";
 const TEXT = "aGVsbG8gd29ybGQh";
 
-const sharing = (on: any, bytes: string, locate = (path: string) => (path.startsWith("/") ? path : `/work/${path}`)) => {
+const zipOf = (name: string) => `PK\x03\x04PK\x01\x02${"\0".repeat(24)}${String.fromCharCode(name.length)}${"\0".repeat(17)}${name}`;
+
+const sharing = (on: any, bytes: string, locate = (path: string) => (path.startsWith("/") ? path : `/work/${path}`), gitExitCode = 0) => {
   const held = world(on, [], { bytes });
   const copied: { from: string; to: string }[] = [];
-  on("session.cwd", () => ({ value: "/work" }));
+  on("session.cwd", () => ({ value: "/work/blender/scripts" }));
+  on("session.root", () => ({ value: "/work" }));
+  on("process.run", () => ({ value: { exitCode: gitExitCode, stdout: gitExitCode === 0 ? "worktree /work\nHEAD a\n\nworktree /work-tree\nHEAD b\n" : "", stderr: "", isStdoutTruncated: false, isStderrTruncated: false } }));
   on("tool.check", () => ({ decision: "allow" }));
   on("fs.stat", (_: unknown, e: { path: string }) => {
     const isLink = e.path.endsWith("link.png");
@@ -240,6 +244,21 @@ test("a file outside the project and temp folders needs approval", async ($, on)
   expect((await check("/work/shot.png")).decision).toBe("allow");
   expect((await check("/tmp/shot.png")).decision).toBe("allow");
   expect(copied).toEqual([]);
+});
+
+test("a repo file is allowed from any folder of the repo and its worktrees", async ($, on) => {
+  sharing(on, PNG);
+  const check = (path: string) => $.tool.check({ tool: "mcp__relay-worker__share_file", input: { path } });
+  expect((await check("/work/blender/out/sheet.png")).decision).toBe("allow");
+  expect((await check("/work-tree/out/sheet.png")).decision).toBe("allow");
+  expect((await check("/work-trees/sheet.png")).decision).toBe("ask");
+});
+
+test("without git, only the project folder is allowed", async ($, on) => {
+  sharing(on, PNG, undefined, 128);
+  const check = (path: string) => $.tool.check({ tool: "mcp__relay-worker__share_file", input: { path } });
+  expect((await check("/work/out/a.png")).decision).toBe("allow");
+  expect((await check("/work-tree/a.png")).decision).toBe("ask");
 });
 
 test("a file that moves outside after the check is not copied", async ($, on) => {
@@ -271,6 +290,11 @@ for (const [label, path, bytes, reason] of [
   ["an unknown type", "/tmp/a.exe", TEXT, "only these types can be shared"],
   ["a link", "/tmp/link.png", PNG, "it is a link"],
   ["a relative path", "shot.png", PNG, "the path must be absolute"],
+  ["a named env file", "/work/prod.env.txt", TEXT, "holds secrets"],
+  ["an env.txt", "/work/env.txt", TEXT, "holds secrets"],
+  ["text with an env secret", "/work/notes.txt", btoa("NAME=app\nSTRIPE_SECRET_KEY=sk_live_12345678\n"), "holds secrets"],
+  ["text with a database login", "/work/notes.md", btoa("DATABASE_URL=postgres://admin:hunter22@db/app"), "holds secrets"],
+  ["a zip with an env file", "/work/app.zip", btoa(zipOf("app/.env")), "holds secrets"],
 ] as const) {
   test(`${label} is not shared or copied`, async ($, on) => {
     const { sent, copied } = sharing(on, bytes);
@@ -278,6 +302,17 @@ for (const [label, path, bytes, reason] of [
     await complete($, "here");
     expect(copied).toEqual([]);
     expect(sent[0]?.text).not.toContain("Attached file:");
+  });
+}
+
+for (const [path, bytes] of [
+  ["/work/app.zip", btoa(zipOf("app/index.html"))],
+  ["/work/notes.md", TEXT],
+] as const) {
+  test(`a clean zip and clean text are shared: ${path}`, async ($, on) => {
+    const { copied } = sharing(on, bytes);
+    await share($, path);
+    expect(copied.length).toBe(1);
   });
 }
 

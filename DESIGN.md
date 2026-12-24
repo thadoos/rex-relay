@@ -89,7 +89,7 @@ All under `~/.claude/relay/` unless noted.
 - The relay prompt adds one `Attached file: <path>` line per file to what it forwards. This relies on the model; nothing enforces it.
 - The `SendMessage` confirm ignores trailing lines that name a file in that folder with a generated name, so forwarding attachments does not ask. The model could name an earlier saved file without a confirm.
 - Files older than 7 days are deleted at relay start and after each save, with age taken from the timestamp in the name. Items that cannot be saved are reported to the user.
-- A worker's `share_file` checks the file's type by extension and content, refuses links and secret-looking names, asks for paths outside the project and temp folders, copies the file to the attachments folder and adds an `Attached file:` line to the report.
+- A worker's `share_file` checks the file's type by extension and content, refuses links, secret-looking names, text that looks like it holds secrets and zips with secret-looking entries, asks for paths outside the project, its git worktrees and temp folders, copies the file to the attachments folder and adds an `Attached file:` line to the report.
 - The report JSON records each shared file's path, size and mtime in `files`. `mods/relay` lists and sends only files in that record that are unchanged, never paths that only appear in report text.
 - When a report has shared files, `mods/relay` asks the relay model to call `SendUserFile`, and denies that tool for any other path. This does not depend on where the last prompt came from: a restart loses that, and the user may have moved to their phone since.
 - A mod's own `$.tool.call` uploads the file but the phone shows nothing (tested 2026-12-23 on 2.1.357), so the model has to make the call.
