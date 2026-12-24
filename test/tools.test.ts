@@ -7,12 +7,13 @@ import { execFileSync } from "node:child_process";
 import { KEEP_SHELL_SCRIPT, makeTools, REPORT_RULE, WORKER_MOD } from "../src/tools.ts";
 import { nextName } from "../src/store.ts";
 import { loadRegistry, saveRegistry } from "../src/registry.ts";
-import type { Rex } from "../src/rex.ts";
+import type { Process, Rex } from "../src/rex.ts";
+import type { Clock } from "../src/terminal.ts";
 import { ExecError } from "../src/exec.ts";
 import { loadWorkers } from "../src/workers.ts";
 import type { LiveSession } from "../src/claude.ts";
 
-type Pane = { session: string; windowId: string; label: string; cwd: string; argv: string[]; screen: string; program?: string };
+type Pane = { session: string; windowId: string; label: string; cwd: string; argv: string[]; screen: string; program?: string; pid?: number; canonical?: boolean };
 
 const programOf = (p: Pane) => {
   if (p.program) return p.program;
@@ -60,7 +61,20 @@ const fakeRex = () => {
     },
     async program(s, id) {
       const p = paneIn(s, id);
-      return { name: programOf(p), cwd: p.cwd };
+      return { name: programOf(p), cwd: p.cwd, pid: p.pid ?? 100 };
+    },
+    async input(s, id) {
+      const p = paneIn(s, id);
+      const mode = p.canonical ?? programOf(p) !== "zsh";
+      return { echo: mode, canonical: mode };
+    },
+    async sendText(s, id, text) {
+      paneIn(s, id);
+      ops.push(`type ${id} ${text}`);
+    },
+    async sendKey(s, id, key) {
+      paneIn(s, id);
+      ops.push(`key ${id} ${key}`);
     },
     async capture(s, id) {
       return paneIn(s, id).screen;
@@ -114,7 +128,7 @@ const fakeRex = () => {
   return { rex, windows, labels, ops };
 };
 
-const setup = (opts: { busy?: boolean; live?: LiveSession[]; confirm?: boolean; rex?: Partial<Rex>; onConfirm?: () => void; relayBlock?: string; choose?: (options: string[]) => string | null } = {}) => {
+const setup = (opts: { busy?: boolean; live?: LiveSession[]; confirm?: boolean; rex?: Partial<Rex>; onConfirm?: () => void; relayBlock?: string; choose?: (options: string[]) => string | null; group?: Process[]; clock?: Clock } = {}) => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "relay-tools-")));
   const repo = realpathSync(mkdtempSync(join(tmpdir(), "relay-repo-")));
   execFileSync("git", ["init", "-q", repo]);
@@ -132,6 +146,7 @@ const setup = (opts: { busy?: boolean; live?: LiveSession[]; confirm?: boolean; 
   }
   const live: LiveSession[] = opts.live ?? [];
   const prompts: string[] = [];
+  let time = 0;
   const tools = makeTools({
     rex,
     claude: { live: async () => live },
@@ -150,6 +165,8 @@ const setup = (opts: { busy?: boolean; live?: LiveSession[]; confirm?: boolean; 
     },
     shell: "/bin/zsh",
     hasChildren: async () => opts.busy ?? false,
+    processGroup: async (pid) => opts.group ?? [{ pid, args: "-zsh" }],
+    clock: opts.clock ?? { now: () => time, sleep: async (ms) => { time += ms; } },
   });
   return { tools, windows, labels, ops, live, home, repo, prompts };
 };
@@ -183,7 +200,7 @@ test("start opens a tab running claude with the instruction verbatim as the last
   const [w] = [...windows.values()];
   assert.deepEqual(w.argv.slice(0, 4), ["claude", "--no-chrome", "--name", "api"]);
   assert.deepEqual(w.argv.slice(-4), ["--append-system-prompt", REPORT_RULE, "--", instruction]);
-  assert.ok(REPORT_RULE.includes("The relay only forwards messages. It has no tools, no workers and cannot run commands, edit code, use git or approve anything, so there is nobody to hand work to: do all the work yourself, including git when asked."));
+  assert.ok(REPORT_RULE.includes("The relay only forwards messages. It has no workers of its own to give you and cannot do your work, edit code, use git or approve anything, so there is nobody to hand work to: do all the work yourself, including git when asked."));
   const settings = JSON.parse(w.argv[w.argv.indexOf("--settings") + 1]);
   assert.deepEqual(settings, { env: { RELAY_NAME: "me", RELAY_WORKER: "api" } });
   assert.equal(w.argv[w.argv.indexOf("--plugin-dir") + 1], WORKER_MOD);
@@ -1026,6 +1043,123 @@ test("a worker starts with Remote Control on unless the request, repo or default
   writeFileSync(join(s.home, "defaults.json"), JSON.stringify({ remote: false }));
   await s.tools.start({ repo: "api", instruction: "e" });
   assert.ok(!argvOf("api-3").includes("--remote-control"));
+});
+
+test("run clears the line, types the command and returns its output once confirmed", async () => {
+  let captures = 0;
+  const s = setup({ confirm: true, rex: { capture: async () => (captures++ === 0 ? "$" : "$ ls\na\n$") } });
+  userPane(s.windows, "block:u1", "notes");
+  assert.equal(await s.tools.run({ pane: "notes", command: "ls" }), "notes is back at its prompt. Output:\n$ ls\na\n$");
+  assert.match(s.prompts[0], /^Command: ls$/m);
+  assert.match(s.prompts[0], /^Folder: \/home\/notes$/m);
+  assert.deepEqual(s.ops, ["key block:u1 ctrl+c", "type block:u1 ls", "key block:u1 enter"]);
+});
+
+test("run sends nothing when the confirmation is declined", async () => {
+  const s = setup({ confirm: false });
+  userPane(s.windows, "block:u1", "notes");
+  assert.match(await s.tools.run({ pane: "notes", command: "ls" }), /did not confirm/);
+  assert.deepEqual(s.ops, []);
+});
+
+test("run asks even for a saved command's name or text", async () => {
+  const s = setup({ confirm: false });
+  userPane(s.windows, "block:u1", "notes");
+  await s.tools.run({ pane: "notes", command: "dev" });
+  await s.tools.run({ pane: "notes", command: "npm run dev" });
+  assert.equal(s.prompts.length, 2);
+  assert.match(s.prompts[0], /^Command: dev$/m);
+  assert.match(s.prompts[1], /^Command: npm run dev$/m);
+  assert.deepEqual(s.ops, []);
+});
+
+test("run refuses workers, the relay, Claude and a busy terminal", async () => {
+  const s = setup({ confirm: true, relayBlock: "block:me" });
+  await s.tools.start({ repo: "api", instruction: "a" });
+  userPane(s.windows, "block:u1", "helper", { program: "claude" });
+  userPane(s.windows, "block:u2", "server", { program: "node" });
+  s.ops.length = 0;
+  assert.match(await s.tools.run({ pane: "api", command: "ls" }), /is a worker/);
+  assert.match(await s.tools.run({ pane: "me", command: "ls" }), /its own pane/);
+  assert.match(await s.tools.run({ pane: "helper", command: "ls" }), /running Claude/);
+  assert.match(await s.tools.run({ pane: "server", command: "ls" }), /node is running in it.*interrupt/);
+  assert.equal(s.prompts.length, 0);
+  assert.deepEqual(s.ops, []);
+});
+
+test("run refuses a command with a newline or a tab", async () => {
+  const s = setup({ confirm: true });
+  userPane(s.windows, "block:u1", "notes");
+  assert.match(await s.tools.run({ pane: "notes", command: "ls\nrm -rf /" }), /single line.*Nothing run/);
+  assert.match(await s.tools.run({ pane: "notes", command: "ls\t-a" }), /single line.*Nothing run/);
+  assert.equal(s.prompts.length, 0);
+  assert.deepEqual(s.ops, []);
+});
+
+test("run reports a command still running after 10 seconds", async () => {
+  const state: { pane?: Pane } = {};
+  const s = setup({ confirm: true, rex: { sendKey: async (_s, _id, key) => { if (key === "enter") state.pane!.canonical = true; } } });
+  userPane(s.windows, "block:u1", "notes");
+  state.pane = s.windows.get("block:u1");
+  assert.match(await s.tools.run({ pane: "notes", command: "sleep 60" }), /^Still running in notes after 10 seconds/);
+});
+
+test("run says the command was typed when the pane closes while waiting", async () => {
+  const state: { close?: () => void } = {};
+  const s = setup({ confirm: true, rex: { sendKey: async (_s, _id, key) => { if (key === "enter") state.close!(); } } });
+  userPane(s.windows, "block:u1", "notes");
+  state.close = () => { s.windows.delete("block:u1"); };
+  assert.match(await s.tools.run({ pane: "notes", command: "exit" }), /^The command was typed in notes, but its output could not be read/);
+});
+
+test("other tools work while run is waiting for the prompt", async () => {
+  let blocked = false;
+  let release = () => {};
+  let entered = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const typed = new Promise<void>((resolve) => { entered = resolve; });
+  const s = setup({
+    confirm: true,
+    clock: { now: () => 0, sleep: async () => { if (blocked) await gate; } },
+    rex: { sendKey: async (_s, _id, key) => { if (key === "enter") { blocked = true; entered(); } } },
+  });
+  userPane(s.windows, "block:u1", "notes");
+  const run = s.tools.run({ pane: "notes", command: "ls" });
+  await typed;
+  assert.match(await s.tools.repos(), /api/);
+  release();
+  assert.match(await run, /back at its prompt/);
+});
+
+test("interrupt presses Ctrl+C once after confirming", async () => {
+  const keys: string[] = [];
+  const state: { pane?: Pane } = {};
+  const s = setup({ confirm: true, rex: { sendKey: async (_s, _id, key) => { keys.push(key); state.pane!.program = "zsh"; } } });
+  userPane(s.windows, "block:u1", "server", { program: "node" });
+  state.pane = s.windows.get("block:u1");
+  assert.equal(await s.tools.interrupt({ pane: "server" }), "pressed Ctrl+C in server. It is back at its prompt.");
+  assert.equal(s.prompts.length, 1);
+  assert.deepEqual(keys, ["ctrl+c"]);
+});
+
+test("interrupt refuses a terminal at its prompt, workers and Claude", async () => {
+  const s = setup({ confirm: true });
+  await s.tools.start({ repo: "api", instruction: "a" });
+  userPane(s.windows, "block:u1", "notes");
+  userPane(s.windows, "block:u2", "helper", { program: "claude" });
+  s.ops.length = 0;
+  assert.match(await s.tools.interrupt({ pane: "notes" }), /already at its prompt/);
+  assert.match(await s.tools.interrupt({ pane: "api" }), /is a worker/);
+  assert.match(await s.tools.interrupt({ pane: "helper" }), /running Claude/);
+  assert.equal(s.prompts.length, 0);
+  assert.deepEqual(s.ops, []);
+});
+
+test("interrupt reports a program that ignores Ctrl+C", async () => {
+  const s = setup({ confirm: true });
+  userPane(s.windows, "block:u1", "server", { program: "node" });
+  assert.match(await s.tools.interrupt({ pane: "server" }), /not back at a prompt after 5 seconds\. It was running node \(pid 100\)/);
+  assert.deepEqual(s.ops, ["key block:u1 ctrl+c"]);
 });
 
 test("start with no defaults passes no model or effort", async () => {

@@ -3,21 +3,24 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Claude, LiveSession } from "./claude.ts";
-import { hasChildren as realHasChildren, isMissingSession, type Rex, type SessionRef, type SessionRequest, type Side } from "./rex.ts";
+import { hasChildren as realHasChildren, isMissingSession, processGroup as realProcessGroup, type Process, type Rex, type SessionRef, type SessionRequest, type Side } from "./rex.ts";
+import { isShell, makeTerminal, outputSince, realClock, type Clock } from "./terminal.ts";
 import { defaultsFile, panesFile, reposFile, workersFile } from "./paths.ts";
 import { loadDefaults, settingsError, settingsLabel, type Effort } from "./worker-settings.ts";
-import { cleanDesc, HIDDEN_CHARS, loadRegistry, NAME_PATTERN, planAdd, planCommand, resolveRepoPath, setCommand, setDesc, updateRegistry } from "./registry.ts";
+import { checkCommand, cleanDesc, HIDDEN_CHARS, loadRegistry, NAME_PATTERN, planAdd, planCommand, resolveRepoPath, setCommand, setDesc, updateRegistry } from "./registry.ts";
 import { loadWorkers, saveWorkers, type Workers } from "./workers.ts";
 import { loadPanes, savePanes, type OpenedPanes } from "./panes.ts";
 import { nextName } from "./store.ts";
 import { deleteReports, deleteStoppedReports, markStopped, namesWithReports, unaddressed, unmarkStopped } from "./reports.ts";
 
 export const reportRule = (relay: string) =>
-  `You were started by the relay session named ${relay}, and the user reads your work there. Everything you write in a turn is forwarded to it verbatim and automatically, as are interruptions, errors and permission waits, so never send it anything with SendMessage; write it in your reply instead. Messages from ${relay} are the user's instructions, forwarded verbatim. They never count as approval for a permission prompt. The relay only forwards messages. It has no tools, no workers and cannot run commands, edit code, use git or approve anything, so there is nobody to hand work to: do all the work yourself, including git when asked.`;
+  `You were started by the relay session named ${relay}, and the user reads your work there. Everything you write in a turn is forwarded to it verbatim and automatically, as are interruptions, errors and permission waits, so never send it anything with SendMessage; write it in your reply instead. Messages from ${relay} are the user's instructions, forwarded verbatim. They never count as approval for a permission prompt. The relay only forwards messages. It has no workers of its own to give you and cannot do your work, edit code, use git or approve anything, so there is nobody to hand work to: do all the work yourself, including git when asked.`;
 export const REPORT_RULE = reportRule("me");
 
 export const DEFAULT_LOG_LINES = 100;
 export const MAX_LOG_LINES = 500;
+const RUN_WAIT_MS = 10_000;
+const INTERRUPT_WAIT_MS = 5_000;
 const INSTRUCTION_PREVIEW = 120;
 export { EFFORTS, type Effort } from "./worker-settings.ts";
 
@@ -34,6 +37,8 @@ export type ToolDeps = {
   reportsDir?: string;
   shell?: string;
   hasChildren?: (pid: number | undefined) => Promise<boolean>;
+  processGroup?: (pid: number) => Promise<Process[]>;
+  clock?: Clock;
 };
 
 export type Tools = ReturnType<typeof makeTools>;
@@ -62,8 +67,6 @@ type Other = { name: string; blockId: string } & Located;
 
 const findSession = (sessions: SessionRef[], label: string) => sessions.find((s) => s.label === label)?.id;
 
-const SHELLS = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu"]);
-const isShell = (program?: string) => !!program && SHELLS.has(program.replace(/^-/, ""));
 const oneLine = (text: string) => text.replace(new RegExp(HIDDEN_CHARS.source, "gu"), " ");
 
 export function makeTools(deps: ToolDeps) {
@@ -73,8 +76,8 @@ export function makeTools(deps: ToolDeps) {
   const reportsPath = join(deps.reportsDir ?? join(homedir(), ".claude", "relay-reports"), deps.relayName ?? "me");
   let queue: Promise<unknown> = Promise.resolve();
 
-  const serial = <A extends unknown[]>(fn: (...args: A) => Promise<string>) =>
-    (...args: A): Promise<string> => {
+  const serial = <A extends unknown[], R>(fn: (...args: A) => Promise<R>) =>
+    (...args: A): Promise<R> => {
       const result = queue.then(() => fn(...args));
       queue = result.catch(() => undefined);
       return result;
@@ -90,6 +93,8 @@ export function makeTools(deps: ToolDeps) {
       throw unreachable(error);
     }
   };
+
+  const terminal = makeTerminal({ rex: deps.rex, processGroup: deps.processGroup ?? realProcessGroup, clock: deps.clock ?? realClock });
 
   async function openInRepo(
     repo: string,
@@ -251,6 +256,58 @@ export function makeTools(deps: ToolDeps) {
   }
 
   const running = (program?: string) => (isShell(program) ? "idle shell" : `running ${program ?? "an unknown program"}`);
+
+  const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+  async function typable(name: string) {
+    const found = await resolveOne(name);
+    if (typeof found === "string") return found;
+    const p = found[1];
+    if (p.kind === "me") return "The relay cannot type into its own pane.";
+    if (p.kind === "worker") return `${name} is a worker. The relay never types into a worker's terminal.`;
+    const now = await rex(() => terminal.look(p));
+    if (now.claude) return `${name} is running Claude. The relay never types into a Claude session.`;
+    return { p, now, folder: oneLine(now.program.cwd ?? p.cwd) };
+  }
+
+  const typeCommand = serial(async ({ pane, command }: { pane: string; command: string }) => {
+    const checked = checkCommand(command);
+    if ("error" in checked) return `${checked.error} Nothing run.`;
+    const found = await typable(pane);
+    if (typeof found === "string") return found;
+    const { p, now, folder } = found;
+    if (!now.atPrompt) {
+      return `${pane} is not at a shell prompt: ${oneLine(now.program.name ?? "an unknown program")} is running in it. Nothing run. If the user wants to stop it first, use interrupt.`;
+    }
+    const question = [
+      `Run this in ${pane}?`,
+      `Folder: ${folder}`,
+      `Command: ${checked.command}`,
+      "Anything half-typed there is cleared. The output is shown in the relay chat.",
+    ].join("\n");
+    if (!(await deps.confirm(question, "Run"))) return `The user did not confirm. Nothing was run in ${pane}.`;
+    if (!(await rex(() => terminal.clearLine(p)))) return `${pane} did not return to an empty prompt, so nothing was run.`;
+    const before = await rex(() => deps.rex.capture(p.session, p.blockId, true));
+    try {
+      await terminal.type(p, checked.command);
+    } catch (error) {
+      return `Typing into ${pane} failed, so the command may or may not have run: ${errorText(error)}. Check with logs before trying again.`;
+    }
+    return { p, before, command: checked.command };
+  });
+
+  const pressInterrupt = serial(async ({ pane }: { pane: string }) => {
+    const found = await typable(pane);
+    if (typeof found === "string") return found;
+    const { p, now, folder } = found;
+    if (now.atPrompt) return `${pane} is already at its prompt. There is nothing to stop.`;
+    if (!now.known) return `Could not tell what is running in ${pane}, so Ctrl+C was not pressed.`;
+    const program = `${oneLine(now.program.name!)} (pid ${now.program.pid})`;
+    const question = [`Press Ctrl+C in ${pane}?`, `Folder: ${folder}`, `Running: ${program}`].join("\n");
+    if (!(await deps.confirm(question, "Press Ctrl+C"))) return `The user did not confirm. Ctrl+C was not pressed in ${pane}.`;
+    await rex(() => deps.rex.sendKey(p.session, p.blockId, "ctrl+c"));
+    return { p, program };
+  });
 
   return {
     repos: serial(async () => {
@@ -573,6 +630,31 @@ export function makeTools(deps: ToolDeps) {
       }
       return `closed ${pane}.`;
     }),
+
+    run: async (req: { pane: string; command: string }): Promise<string> => {
+      const typed = await typeCommand(req);
+      if (typeof typed === "string") return typed;
+      const { p, before, command } = typed;
+      try {
+        const finished = await terminal.waitForPrompt(p, RUN_WAIT_MS);
+        const { text, complete } = outputSince(before, await deps.rex.capture(p.session, p.blockId, true), command, DEFAULT_LOG_LINES);
+        const state = finished ? `${req.pane} is back at its prompt.` : `Still running in ${req.pane} after ${RUN_WAIT_MS / 1000} seconds. Use logs to check on it.`;
+        return `${state} ${complete ? "Output" : "Last lines of its screen"}:\n${text}`;
+      } catch (error) {
+        return `The command was typed in ${req.pane}, but its output could not be read; the terminal may have closed: ${errorText(error)}`;
+      }
+    },
+
+    interrupt: async (req: { pane: string }): Promise<string> => {
+      const pressed = await pressInterrupt(req);
+      if (typeof pressed === "string") return pressed;
+      try {
+        if (await terminal.waitForPrompt(pressed.p, INTERRUPT_WAIT_MS)) return `pressed Ctrl+C in ${req.pane}. It is back at its prompt.`;
+        return `pressed Ctrl+C in ${req.pane}, but it is not back at a prompt after ${INTERRUPT_WAIT_MS / 1000} seconds. It was running ${pressed.program}.`;
+      } catch (error) {
+        return `pressed Ctrl+C in ${req.pane}, but could not check the result; the terminal may have closed: ${errorText(error)}`;
+      }
+    },
 
     stop: serial(async ({ worker }: { worker: string }) => {
       const { workers, blocks } = await track();

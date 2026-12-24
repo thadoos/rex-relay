@@ -116,16 +116,7 @@ export function setDesc(reg: Registry, name: string, desc: string): Registry {
   return { ...reg, [name]: { ...reg[name], desc: cleanDesc(desc) } };
 }
 
-export function planCommand(
-  reg: Registry,
-  repo: string,
-  name: string,
-  command: string,
-): { command: string } | { error: string } {
-  if (!reg[repo]) return { error: `No repo named ${repo}.` };
-  if (!NAME_PATTERN.test(name)) {
-    return { error: `"${name}" is not a valid command name. Use letters, digits, _ and -, not starting with -.` };
-  }
+export function checkCommand(command: string): { command: string } | { error: string } {
   const trimmed = command.trim();
   if (!trimmed) return { error: "The command is empty." };
   if (HIDDEN_CHARS.test(trimmed)) {
@@ -137,11 +128,26 @@ export function planCommand(
   if (trimmed.length > MAX_COMMAND_LENGTH) {
     return { error: `The command is longer than ${MAX_COMMAND_LENGTH} characters, too long to show in full.` };
   }
+  return { command: trimmed };
+}
+
+export function planCommand(
+  reg: Registry,
+  repo: string,
+  name: string,
+  command: string,
+): { command: string } | { error: string } {
+  if (!reg[repo]) return { error: `No repo named ${repo}.` };
+  if (!NAME_PATTERN.test(name)) {
+    return { error: `"${name}" is not a valid command name. Use letters, digits, _ and -, not starting with -.` };
+  }
+  const checked = checkCommand(command);
+  if ("error" in checked) return checked;
   const existing = reg[repo].commands?.[name];
-  if (existing !== undefined && existing !== trimmed) {
+  if (existing !== undefined && existing !== checked.command) {
     return { error: `${repo} already has a command named ${name}: ${existing}. Remove it first or pick another name.` };
   }
-  return { command: trimmed };
+  return { command: checked.command };
 }
 
 export function setCommand(reg: Registry, repo: string, name: string, command: string): Registry {

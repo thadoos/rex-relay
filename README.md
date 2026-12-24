@@ -58,6 +58,8 @@ Say things in plain words:
 | Layout | "put web beside me 70/30", "zoom api", "swap api and web", "give web its own tab", "show all workers" |
 | Open a terminal | "open a terminal in api", "open a pane next to web" |
 | Run a command | "start dev in web", "run npm test in api" |
+| Run in an open terminal | "run npm test in server" |
+| Interrupt a terminal | "press ctrl+c in server" |
 | Close a pane | "close shell" |
 | Stop a worker | "stop web-2" |
 
@@ -66,6 +68,7 @@ Say things in plain words:
 - For a running worker, change model or effort by typing `/model` or `/effort` in its tab.
 - New workers start with Remote Control on, so you can open them in the Claude app and answer their prompts from your phone. Turn it off for one worker by asking, or for a repo or all repos with `relay-repos defaults --remote off`. For a running worker, type `/remote-control` in its tab.
 - Layout requests only change what is shown. "show all workers" needs at least two.
+- Running in an open terminal needs it at its shell prompt; workers and panes running Claude are refused. A half-typed line is cleared with Ctrl+C first. The relay waits up to 10 seconds, shows at most the last 100 lines and says if the command is still running. Commands are one line, up to 300 characters. Tested with zsh and bash; fish is untested.
 - If focusing a pane does not switch the Rex window to it, turn on Remote Control in Rex Settings under General.
 - A stopped worker's conversation is kept: `claude --resume <name>` reopens it. A worker resumed this way no longer reports to the relay.
 - Closing the relay does not close workers.
@@ -170,7 +173,8 @@ The relay asks you to confirm with a question, which you can also answer from yo
 - starting a worker (shows the instruction, and any model, effort or Remote Control choice named)
 - sending a message that is not exactly one of your last 5 prompts (a leading worker name and attachment lines are ignored). Each prompt covers one send.
 - registering a repo
-- running a command that is not saved for the repo (run once, or run and save)
+- running a command in a new pane that is not saved for the repo (run once, or run and save)
+- running a command or pressing Ctrl+C in an open terminal, every time, saved commands included
 - closing a pane, unless it is an idle shell the relay opened
 - showing the logs of a pane of your own
 - stopping a worker with unaddressed reports
@@ -182,8 +186,10 @@ Starts and sends containing hidden characters are refused.
 
 Limits:
 
-- Saved commands run without asking.
-- The relay has no shell or file tools. It can read terminal output through logs.
+- Saved commands opened in a new pane run without asking.
+- The relay has no shell or file tools. It can read terminal output through logs, and type into open terminals only after you confirm.
+- Output of a command run in an open terminal is not checked for secrets and is sent to the chat (and your phone).
+- There is no exit status, and the relay cannot answer programs waiting for input (ssh, REPLs, y/n prompts).
 - It never answers a worker's permission prompt. Answer it in the worker's tab.
 - It can send messages to any Claude session on the machine, not only workers.
 - Verbatim forwarding is an instruction to the model. The confirmations are what catch a changed message.

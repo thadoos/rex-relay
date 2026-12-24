@@ -26,12 +26,17 @@ export type SessionRequest = {
 export type SessionRef = { id: string; label: string };
 export type BlockInfo = { windowId: string; label: string };
 export type Program = { name?: string; cwd?: string; pid?: number };
+export type InputMode = { echo: boolean; canonical: boolean };
+export type Process = { pid: number; args: string };
 
 export interface Rex {
   openTab(o: { session: string; label: string; cwd: string; argv: string[] }): Promise<{ windowId: string; blockId: string }>;
   blocks(session: string): Promise<Map<string, BlockInfo> | null>;
   program(session: string, blockId: string): Promise<Program>;
-  capture(session: string, blockId: string): Promise<string>;
+  capture(session: string, blockId: string, unwrap?: boolean): Promise<string>;
+  input(session: string, blockId: string): Promise<InputMode>;
+  sendText(session: string, blockId: string, text: string): Promise<void>;
+  sendKey(session: string, blockId: string, key: string): Promise<void>;
   closeBlock(session: string, blockId: string): Promise<void>;
   focusBlock(session: string, blockId: string, windowId: string): Promise<FocusResult>;
   moveBlock(session: string, blockId: string, side: Side, anchorId: string, ratio?: number): Promise<void>;
@@ -80,8 +85,18 @@ export function realRex(bin: string = DEFAULT_REX, exec: Exec = realExec): Rex {
         ...(typeof fg?.pid === "number" ? { pid: fg.pid } : {}),
       };
     },
-    capture(session, blockId) {
-      return exec(bin, ["capture", "-s", session, "-b", blockId, "--trim"]);
+    capture(session, blockId, unwrap) {
+      return exec(bin, ["capture", "-s", session, "-b", blockId, "--trim", ...(unwrap ? ["--unwrap"] : [])]);
+    },
+    async input(session, blockId) {
+      const mode = await json<Partial<InputMode>>(["block", "call", "-s", session, "-b", blockId, "input_mode"]);
+      return { echo: mode.echo ?? true, canonical: mode.canonical ?? true };
+    },
+    async sendText(session, blockId, text) {
+      await exec(bin, ["send", "-s", session, "-b", blockId, "--", text]);
+    },
+    async sendKey(session, blockId, key) {
+      await exec(bin, ["send-key", "-s", session, "-b", blockId, key]);
     },
     async closeBlock(session, blockId) {
       await exec(bin, ["block", "close", "-s", session, blockId]);
@@ -172,4 +187,13 @@ export async function hasChildren(pid: number | undefined, exec: Exec = realExec
     if (error instanceof ExecError && error.exitCode === 1) return false;
     return true;
   }
+}
+
+export async function processGroup(pid: number, exec: Exec = realExec): Promise<Process[]> {
+  const rows = (await exec("/bin/ps", ["-axwwo", "pid=,pgid=,args="])).split("\n").flatMap((line) => {
+    const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    return match ? [{ pid: Number(match[1]), group: Number(match[2]), args: match[3] }] : [];
+  });
+  const group = rows.find((row) => row.pid === pid)?.group;
+  return rows.filter((row) => row.group === group).map(({ pid, args }) => ({ pid, args }));
 }

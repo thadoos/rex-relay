@@ -728,7 +728,7 @@ const questioned = (
     if (answer === null) return { deny: "dismissed" };
     return { result: { questions: e.questions, answers: { [question]: answer } } };
   });
-  for (const tool of ["mcp__relay__close_pane", "mcp__relay__logs"]) {
+  for (const tool of ["mcp__relay__close_pane", "mcp__relay__logs", "mcp__relay__run", "mcp__relay__interrupt"]) {
     on("tool.call", { tool }, () => {
       ran.push(tool);
       return { result };
@@ -756,6 +756,20 @@ test("a relay question is asked once and its answer gives the final text", async
     { tool: "answer_question", args: { id: FIRST, choice: "Close" }, asApp: true },
   ]);
   expect(ran).toEqual(["mcp__relay__close_pane"]);
+});
+
+test("a run question is asked once and its answer gives the output", async ($, on) => {
+  const { ran, asked } = questioned(on, { outcomes: ["ok\nThe prompt is back."] });
+  expect((await $.tool.call({ tool: "mcp__relay__run", pane: "dev", command: "npm test" })).result).toBe("ok\nThe prompt is back.");
+  expect(asked.length).toBe(1);
+  expect(ran).toEqual(["mcp__relay__run"]);
+});
+
+test("an interrupt question is asked once and its answer gives the final text", async ($, on) => {
+  const { ran, asked } = questioned(on, { outcomes: ["interrupted dev."] });
+  expect((await $.tool.call({ tool: "mcp__relay__interrupt", pane: "dev" })).result).toBe("interrupted dev.");
+  expect(asked.length).toBe(1);
+  expect(ran).toEqual(["mcp__relay__interrupt"]);
 });
 
 test("a marker in a block array is found", async ($, on) => {

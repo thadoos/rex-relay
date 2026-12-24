@@ -163,7 +163,7 @@ export function createRelayServer(deps: ServerDeps): McpServer {
     "open_pane",
     {
       description:
-        "Open a terminal in a registered repo, as a new tab in that repo's Rex session or beside a pane (next_to), optionally running a command. A command saved for that repo runs directly; any other command text asks the user first (run once, or run and save). The relay never types into the terminal.",
+        "Open a terminal in a registered repo, as a new tab in that repo's Rex session or beside a pane (next_to), optionally running a command. A command saved for that repo runs directly; any other command text asks the user first (run once, or run and save). To run something in a terminal that is already open, use run.",
       inputSchema: {
         repo: z.string().optional().describe("Registered repo to open it in; defaults to next_to's repo"),
         next_to: paneName.optional().describe('Worker name or "me" to split beside; omit for a new tab'),
@@ -190,6 +190,22 @@ export function createRelayServer(deps: ServerDeps): McpServer {
       inputSchema: { pane: paneName },
     },
     guarded((a: { pane: string }) => tools.closePane(a)),
+  );
+  server.registerTool(
+    "run",
+    {
+      description: "Type one command into an open terminal that is at its shell prompt, and return its output. Always asks the user in a pop-up first. Never works in a worker's or any Claude session's pane. Use only when the user asks to run something in an open terminal.",
+      inputSchema: { pane: paneName, command: z.string().describe("The user's exact command text, one line") },
+    },
+    guarded((a: { pane: string; command: string }) => tools.run(a)),
+  );
+  server.registerTool(
+    "interrupt",
+    {
+      description: "Press Ctrl+C once in an open terminal to stop what is running there. Always asks the user in a pop-up first. Never works in a worker's or any Claude session's pane. Use only when the user asks.",
+      inputSchema: { pane: paneName },
+    },
+    guarded((a: { pane: string }) => tools.interrupt(a)),
   );
   server.registerTool(
     "stop",

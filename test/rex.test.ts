@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hasChildren, realRex, type Exec } from "../src/rex.ts";
+import { hasChildren, processGroup, realRex, type Exec } from "../src/rex.ts";
 import { realClaude } from "../src/claude.ts";
 import { ExecError } from "../src/exec.ts";
 import { resolveOnPath } from "../src/which.ts";
@@ -74,6 +74,35 @@ test("capture and closeBlock target the pane", async () => {
     ["capture", "-s", "session:s", "-b", "block:1", "--trim"],
     ["block", "close", "-s", "session:s", "block:1"],
   ]);
+});
+
+test("input reads the pane's input mode, taking a missing field as true", async () => {
+  const { calls, exec } = recorder({ "block call": JSON.stringify({ echo: false }) });
+  assert.deepEqual(await realRex("/rex", exec).input("session:s", "block:1"), { echo: false, canonical: true });
+  assert.deepEqual(args(calls), [["block", "call", "-s", "session:s", "-b", "block:1", "input_mode"]]);
+});
+
+test("sendText and sendKey target the pane, with the text after --", async () => {
+  const { calls, exec } = recorder({});
+  const rex = realRex("/rex", exec);
+  await rex.sendText("session:s", "block:1", "-x 'y'");
+  await rex.sendKey("session:s", "block:1", "enter");
+  assert.deepEqual(args(calls), [
+    ["send", "-s", "session:s", "-b", "block:1", "--", "-x 'y'"],
+    ["send-key", "-s", "session:s", "-b", "block:1", "enter"],
+  ]);
+});
+
+test("capture can unwrap long lines", async () => {
+  const { calls, exec } = recorder({});
+  await realRex("/rex", exec).capture("session:s", "block:1", true);
+  assert.deepEqual(args(calls), [["capture", "-s", "session:s", "-b", "block:1", "--trim", "--unwrap"]]);
+});
+
+test("processGroup lists the processes sharing the pid's group", async () => {
+  const exec: Exec = async () => "  7   7 -zsh\n  8   7 vim a b\n  9   9 node x\n";
+  assert.deepEqual(await processGroup(7, exec), [{ pid: 7, args: "-zsh" }, { pid: 8, args: "vim a b" }]);
+  assert.deepEqual(await processGroup(5, exec), []);
 });
 
 test("focusBlock focuses the pane and asks a connected Rex app to show its tab", async () => {

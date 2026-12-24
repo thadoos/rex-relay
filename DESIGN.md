@@ -12,7 +12,7 @@ One chat window ("me") for all coding work across several repos. I talk to the r
 2. It passes my instructions to workers verbatim and shows their replies verbatim, labeled by worker.
 3. It starts and closes workers when I ask.
 4. Workers start only in repos I registered.
-5. Workers do all codebase work, git included. The relay reads no code and runs no commands.
+5. Workers do all codebase work, git included. The relay reads no code and runs only the commands I ask for.
 
 ## Non-goals
 
@@ -24,7 +24,7 @@ One chat window ("me") for all coding work across several repos. I talk to the r
 ## Anti-goals (failure even if it works)
 
 - The relay approving anything for me, by any path, including typing into a worker's terminal.
-- The relay running shell commands, git, or reading files.
+- The relay running shell commands I did not ask for, or using git or reading files on its own.
 - Instructions altered on the way (quoting, truncation, rewording). Enforced by the relay prompt only; the model copies text faithfully. No mechanical guarantee (my decision).
 
 ## Approaches
@@ -70,6 +70,7 @@ All under `~/.claude/relay/` unless noted.
 - Commands: each repo can have saved commands (`relay-repos cmd add <name> <command>`, stored in `repos.json`, outside the repos so workers can't add them). `open_pane` runs a saved command directly. Any other command text asks the user (Run once / Run and save as <name> / Cancel); nothing runs without a human answer. Commands must be one line with no hidden characters. They run as `$SHELL -ic 'eval "$1"; exec "$0" -il'`, so they see the user's normal shell setup and leave a shell open when they end.
 - Any pane: layout tools, `logs` and `focus` take any pane in the relay's session or in a session labeled with a registered repo name, not just workers. Names: workers, `me`, panes the relay opened (unique names like `shell`, `shell-2`, `dev`, tracked in `panes.json`), and the user's own panes by Rex label. A label that is shared, empty, contains hidden characters or matches a relay name gets a short id (`shell@1a2b3c`). `panes` lists them all by session and tab with program and folder.
 - `close_pane(pane)`: an idle shell the relay opened closes at once; any other non-worker pane needs a Close / Cancel question showing pane, folder and program. Refuses `me` and workers (`stop` ends workers).
+- `run(pane, command)` types one command into an open terminal at its shell prompt and returns the output; `interrupt(pane)` presses Ctrl+C once there. Both always ask me, even for saved commands and with `confirm: never`, and both refuse `me`, workers and any pane running Claude. `run` clears a half-typed line with Ctrl+C first, waits up to 10 seconds, then returns at most the last 100 lines and whether the prompt is back or it is still running. `interrupt` waits up to 5 seconds. A command is one line of at most 300 characters. There is no exit status, output is not checked for secrets, and it cannot type into running programs (ssh, REPLs, y/n prompts). A pane is at its prompt only when an interactive shell is alone in the foreground and reads keys raw (Rex `input_mode`, plus `ps` for the process group and the shell's arguments). Tested with zsh and bash; fish untested.
 - Worker defaults: `relay-repos defaults [--repo R] [--model M] [--effort E] [--remote on|off] [--clear]`. A start uses the model/effort named in the request, else the repo's default (in `repos.json`), else the relay-wide default (`defaults.json`), else Claude Code's own default. So `/model` in the relay no longer changes workers once a default is set. Remote Control follows the same order and is on when nothing sets it.
 - Reporting back: two mods (function hook plugins) in `mods/`, loaded with `--plugin-dir`. No model rewrites a worker's words.
   - `mods/worker` (every worker; learns the relay and its own name from `RELAY_NAME` and `RELAY_WORKER` in `--settings`): when a main-loop turn ends it sends every text block of the turn to the relay with `$.session.send`, under the header `# [<worker>] <task>`. Interrupted, failed, refused and empty turns send a notice. A wait on the user (permission prompt, question, plan) sends a notice with what is asked. The model's own SendMessage to the relay is refused, so nothing arrives twice.
@@ -79,8 +80,8 @@ All under `~/.claude/relay/` unless noted.
   - Setting "Confirm worker actions": `always` (default) applies the two checks below; `never` turns both off, hidden-character refusal included.
   - In every display mode, `mods/relay` asks before every `start`, showing the repo, the instruction and any named model, effort or Remote Control choice, unmodified. If any of them has a hidden character (control, format or default-ignorable characters other than tab and newline, or line/paragraph separators), the start is refused without asking. Only Start runs it; Cancel, a dismissed question or a failed question refuses it. This guard covers only `start`.
   - In every display mode, `mods/relay` also asks before a SendMessage with a message that is not one of the last 5 prompts I typed (trimmed, optionally minus a leading `<to>:`, `<to>,` or `@<to>`), and each typed prompt allows a single send; hidden characters in the recipient always refuse it, those in a message that needs asking refuse it without asking, and only Send runs it.
-- Questions: when a server tool (`add_repo`, `set_repo_desc`, `logs`, `open_pane`, `close_pane`, `stop`) needs my answer, it does nothing and returns a `[relay question <id>]` marker. `mods/relay` reads it with `pending_question`, asks with `$.ui.ask` and sends the answer with `answer_question`, which runs the call again unless the answer is Cancel; a question whose content has changed is asked again. MCP elicitation is not used because its dialogs only appear in the terminal and time out after 60s, while question dialogs also reach Remote Control. The two answer tools are hidden from the model (`_meta.ui.visibility: ["app"]`), so it cannot answer for me. They must still be in the `tools` list of `agents/relay.md`, or the mod cannot call them either (tested 2026-12-23 on 2.1.357). "Confirm worker actions: never" does not skip these.
-- No tool sends keys or text to a terminal. The server never calls `rex send` or `rex send-key`.
+- Questions: when a server tool (`add_repo`, `set_repo_desc`, `logs`, `open_pane`, `close_pane`, `run`, `interrupt`, `stop`) needs my answer, it does nothing and returns a `[relay question <id>]` marker. `mods/relay` reads it with `pending_question`, asks with `$.ui.ask` and sends the answer with `answer_question`, which runs the call again unless the answer is Cancel; a question whose content has changed is asked again. MCP elicitation is not used because its dialogs only appear in the terminal and time out after 60s, while question dialogs also reach Remote Control. The two answer tools are hidden from the model (`_meta.ui.visibility: ["app"]`), so it cannot answer for me. They must still be in the `tools` list of `agents/relay.md`, or the mod cannot call them either (tested 2026-12-23 on 2.1.357). "Confirm worker actions: never" does not skip these.
+- Only `run` and `interrupt` send keys or text to a terminal (`rex send`, `rex send-key`), only after my answer to their question, and never to `me`, a worker or a pane running Claude.
 
 ## Attachments
 
@@ -97,7 +98,7 @@ All under `~/.claude/relay/` unless noted.
 
 ## Relay prompt rules
 
-- Never read or change code, never run commands. Use only the relay tools, SendMessage, ListAgents.
+- Never read or change code. Run commands only through `open_pane`, `run` and `interrupt`, when I ask. Use only the relay tools, SendMessage, ListAgents.
 - Pick the repo from my words and the repo descriptions. If two repos could match, ask.
 - Routing: no worker in that repo -> start one. One worker -> send to it (a busy worker picks it up between steps). Several -> ask which, unless I named it. Start an extra worker only when I say so ("new", "separately", "in parallel").
 - Say where each message went in one line, e.g. `-> latex-editor`.

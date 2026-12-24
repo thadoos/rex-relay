@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createRelayServer } from "../src/server.ts";
+import { createRelayServer, type ServerDeps } from "../src/server.ts";
 import { loadRegistry, saveRegistry } from "../src/registry.ts";
 import type { Rex } from "../src/rex.ts";
 
@@ -14,6 +14,9 @@ const rex: Rex = {
   blocks: async () => new Map([["block:1", { windowId: "window:1", label: "api" }]]),
   program: async () => ({ name: "zsh" }),
   capture: async () => "",
+  input: async () => ({ echo: false, canonical: false }),
+  sendText: async () => {},
+  sendKey: async () => {},
   closeBlock: async () => {},
   focusBlock: async () => "shown" as const,
   moveBlock: async () => {},
@@ -26,13 +29,14 @@ const rex: Rex = {
   newSession: async () => ({ session: "session:s", windowId: "window:1", blockId: "block:1" }),
 };
 
-const connect = async (over: Partial<Rex> = {}) => {
+const connect = async (over: Partial<Rex> = {}, deps: Partial<ServerDeps> = {}) => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "relay-srv-")));
   saveRegistry(join(home, "repos.json"), { api: { path: "/code/api" } });
   const server = createRelayServer({
     rex: { ...rex, ...over }, claude: { live: async () => [] }, home,
     attachmentsDir: join(home, "relay-attachments"),
     reportsDir: join(home, "relay-reports"),
+    ...deps,
   });
   const client = new Client({ name: "test", version: "0" });
   const [a, b] = InMemoryTransport.createLinkedPair();
@@ -59,11 +63,11 @@ const report = (home: string, id: string, summary: string) => {
   writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id, state: "needs-you", summary, resolved: false }));
 };
 
-test("the server exposes exactly the eighteen relay tools", async () => {
+test("the server exposes exactly the twenty relay tools", async () => {
   const { client } = await connect();
   const names = (await client.listTools()).tools.map((t) => t.name).sort();
   assert.deepEqual(names, [
-    "add_repo", "answer_question", "close_pane", "focus", "logs", "open_pane", "own_tab", "panes", "pending_question", "place", "repos", "sessions", "set_repo_desc", "show_all", "start", "stop", "swap", "zoom",
+    "add_repo", "answer_question", "close_pane", "focus", "interrupt", "logs", "open_pane", "own_tab", "panes", "pending_question", "place", "repos", "run", "sessions", "set_repo_desc", "show_all", "start", "stop", "swap", "zoom",
   ]);
 });
 
@@ -239,6 +243,56 @@ test("open_pane runs nothing on Cancel", async () => {
   const out = await answer(await ask("open_pane", { repo: "api", command: "npm test" }), "Cancel");
   assert.match(out.text, /did not confirm/);
   assert.equal(opened, 0);
+});
+
+const stillClock = { now: () => 0, sleep: async () => {} };
+
+test("run asks, then types only on yes", async () => {
+  const typed: string[] = [];
+  const { ask, question, answer } = await connect(
+    { program: async () => ({ name: "zsh", cwd: "/code/api", pid: 7 }), sendText: async (_s, _b, t) => { typed.push(t); } },
+    { processGroup: async () => [{ pid: 7, args: "-zsh" }], clock: stillClock },
+  );
+  const first = await ask("run", { pane: "api", command: "npm test" });
+  const asked = await question(first);
+  assert.deepEqual(asked.options, ["Run", "Cancel"]);
+  assert.match(asked.message, /^Command: npm test$/m);
+  assert.match((await answer(first, "Cancel")).text, /did not confirm/);
+  assert.deepEqual(typed, []);
+  await answer(await ask("run", { pane: "api", command: "npm test" }), "Run");
+  assert.deepEqual(typed, ["npm test"]);
+});
+
+test("run asks again when the folder changed before the answer", async () => {
+  let cwd = "/code/api";
+  const typed: string[] = [];
+  const { ask, question } = await connect(
+    { program: async () => ({ name: "zsh", cwd, pid: 7 }), sendText: async (_s, _b, t) => { typed.push(t); } },
+    { processGroup: async () => [{ pid: 7, args: "-zsh" }], clock: stillClock },
+  );
+  const first = await ask("run", { pane: "api", command: "npm test" });
+  cwd = "/code/web";
+  const again = await ask("answer_question", { id: first, choice: "Run" });
+  assert.match((await question(again)).message, /^Folder: \/code\/web$/m);
+  assert.deepEqual(typed, []);
+});
+
+test("interrupt asks again when another program took over", async () => {
+  let pid = 7;
+  const keys: string[] = [];
+  const { ask, question } = await connect(
+    {
+      program: async () => ({ name: "node", cwd: "/code/api", pid }),
+      input: async () => ({ echo: true, canonical: true }),
+      sendKey: async (_s, _b, key) => { keys.push(key); },
+    },
+    { processGroup: async (p) => [{ pid: p, args: "node x" }], clock: stillClock },
+  );
+  const first = await ask("interrupt", { pane: "api" });
+  pid = 8;
+  const again = await ask("answer_question", { id: first, choice: "Press Ctrl+C" });
+  assert.match((await question(again)).message, /^Running: node \(pid 8\)$/m);
+  assert.deepEqual(keys, []);
 });
 
 test("panes works through the protocol", async () => {

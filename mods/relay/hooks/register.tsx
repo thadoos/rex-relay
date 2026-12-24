@@ -36,6 +36,8 @@ const ASKING_TOOLS = [
   "mcp__relay__logs",
   "mcp__relay__open_pane",
   "mcp__relay__close_pane",
+  "mcp__relay__run",
+  "mcp__relay__interrupt",
   "mcp__relay__stop",
 ] as const;
 const NOT_ASKED = "The user could not be asked, so nothing was done.";
