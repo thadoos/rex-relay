@@ -8,12 +8,17 @@ const world = (on: any, replies: string[] = [], options: { isDelivered?: boolean
   const sent: Sent[] = [];
   const files = new Map<string, string>();
   const labelled: string[] = [];
+  const reads: number[] = [];
   mock.clock(on, { now: 1000 });
   on("fs.write", (_: unknown, e: { path: string; text: string }) => {
     files.set(e.path, e.text);
     return { value: undefined };
   });
-  on("fs.read", (_: unknown, e: { path: string; as?: string }) => ({ value: e.as === "bytes" ? { base64: options.bytes } : files.get(e.path) }));
+  on("fs.read", (_: unknown, e: { path: string; as?: string; offset?: number; length?: number }) => {
+    if (e.as !== "bytes") return { value: files.get(e.path) };
+    reads.push(e.length!);
+    return { value: { base64: btoa(atob(options.bytes!).slice(e.offset!, e.offset! + e.length!)) } };
+  });
   on("fs.list", (_: unknown, e: { path: string }) => ({
     value: [...files.keys()].filter((path) => path.startsWith(`${e.path}/`)).map((path) => ({ name: path.slice(e.path.length + 1), kind: "file", size: 1, mtimeMs: 0, isLink: false })),
   }));
@@ -45,7 +50,7 @@ const world = (on: any, replies: string[] = [], options: { isDelivered?: boolean
   on("session.state", (_: unknown, e: { status: string }) => ({ status: e.status }));
   on("classic.PermissionRequest", () => ({}));
   on("session.end", () => ({}));
-  return { sent, asked, labelled, files, reports, status };
+  return { sent, asked, labelled, files, reads, reports, status };
 };
 
 const step = async ($: any, index: number) => {
@@ -225,7 +230,7 @@ const sharing = (on: any, bytes: string, locate = (path: string) => (path.starts
   on("fs.stat", (_: unknown, e: { path: string }) => {
     const isLink = e.path.endsWith("link.png");
     const realPath = locate(e.path);
-    return { value: { kind: isLink ? "other" : "file", size: 1, mtimeMs: 5, isLink, realPath } };
+    return { value: { kind: isLink ? "other" : "file", size: atob(bytes).length, mtimeMs: 5, isLink, realPath } };
   });
   on("fs.copy", (_: unknown, e: { from: string; to: string }) => {
     copied.push(e);
@@ -235,6 +240,10 @@ const sharing = (on: any, bytes: string, locate = (path: string) => (path.starts
 };
 
 const share = ($: any, path = "/tmp/shot.png") => $.tool.call({ tool: "mcp__relay-worker__share_file", path, caption: "Home" });
+const runApproved = async ($: any, path: string) => {
+  await $.tool.check({ tool: "mcp__relay-worker__share_file", input: { path } });
+  return $.tool.run({ tool: "mcp__relay-worker__share_file", tool_use_id: "t", path, caption: "Home" });
+};
 
 test("a file outside the project and temp folders needs approval", async ($, on) => {
   const { copied } = sharing(on, PNG);
@@ -280,7 +289,7 @@ test("a shared file is listed and recorded once, in this turn's report", async (
   expect(sent[0]?.text).toMatch(/Home\nAttached file: \/home\/u\/\.claude\/relay-attachments\/1000-\d+-shot\.png$/);
   expect(sent[1]?.text).not.toContain("Attached file:");
   expect(copied.length).toBe(1);
-  expect(reports()[0].files).toEqual([{ path: copied[0]?.to, caption: "Home", size: 1, mtimeMs: 5 }]);
+  expect(reports()[0].files).toEqual([{ path: copied[0]?.to, caption: "Home", size: 12, mtimeMs: 5 }]);
   expect(reports()[1].files).toEqual([]);
 });
 
@@ -294,7 +303,13 @@ for (const [label, path, bytes, reason] of [
   ["an env.txt", "/work/env.txt", TEXT, "holds secrets"],
   ["text with an env secret", "/work/notes.txt", btoa("NAME=app\nSTRIPE_SECRET_KEY=sk_live_12345678\n"), "holds secrets"],
   ["text with a database login", "/work/notes.md", btoa("DATABASE_URL=postgres://admin:hunter22@db/app"), "holds secrets"],
-  ["a zip with an env file", "/work/app.zip", btoa(zipOf("app/.env")), "holds secrets"],
+  ["text with a JSON key", "/work/a.txt", btoa('{"apiKey": "abcd1234efgh"}'), "holds secrets"],
+  ["text with a YAML password", "/work/a.txt", btoa("password: hunter2222"), "holds secrets"],
+  ["an env password with a comment", "/work/a.txt", btoa("DB_PASSWORD=hunter2222 # prod"), "holds secrets"],
+  ["an env password with spaces", "/work/a.txt", btoa('DB_PASSWORD="my pass phrase here"'), "holds secrets"],
+  ["a YAML password with a comment", "/work/a.txt", btoa("password: hunter2222 # prod"), "holds secrets"],
+  ["text with a bearer header", "/work/a.txt", btoa("Authorization: Bearer abcdefgh1234"), "holds secrets"],
+  ["text with a GitHub token", "/work/a.txt", btoa(`key ghp_${"a".repeat(24)}`), "holds secrets"],
 ] as const) {
   test(`${label} is not shared or copied`, async ($, on) => {
     const { sent, copied } = sharing(on, bytes);
@@ -305,13 +320,38 @@ for (const [label, path, bytes, reason] of [
   });
 }
 
+test("a zip with an env file is not shared or copied, even when approved", async ($, on) => {
+  const { sent, copied } = sharing(on, btoa(zipOf("app/.env")));
+  expect(JSON.stringify(await runApproved($, "/work/app.zip"))).toContain("holds secrets");
+  await complete($, "here");
+  expect(copied).toEqual([]);
+  expect(sent[0]?.text).not.toContain("Attached file:");
+});
+
+test("a zip always needs approval", async ($, on) => {
+  const { copied } = sharing(on, btoa(zipOf("app/index.html")));
+  expect(JSON.stringify(await $.tool.run({ tool: "mcp__relay-worker__share_file", tool_use_id: "t", path: "/work/app.zip", caption: "Home" }))).toContain("was not approved");
+  expect(copied).toEqual([]);
+  const check = (path: string) => $.tool.check({ tool: "mcp__relay-worker__share_file", input: { path } });
+  expect((await check("/tmp/app.zip")).decision).toBe("ask");
+  expect((await check("/work/app.zip")).decision).toBe("ask");
+});
+
+test("a secret past the first 4 MB is found", async ($, on) => {
+  const { copied, reads } = sharing(on, btoa(`${"x\n".repeat(2_500_000)}API_KEY=abcdefgh1234`));
+  expect(JSON.stringify(await share($, "/work/big.txt"))).toContain("holds secrets");
+  expect(copied).toEqual([]);
+  expect(reads.every((length) => length <= 4 * 1024 * 1024)).toBe(true);
+});
+
 for (const [path, bytes] of [
   ["/work/app.zip", btoa(zipOf("app/index.html"))],
   ["/work/notes.md", TEXT],
+  ["/work/page.html", btoa('<style>:root{\n  --token-color: #1a2b3c4d;\n}</style>\n<p>Reset your password: see settings</p>')],
 ] as const) {
-  test(`a clean zip and clean text are shared: ${path}`, async ($, on) => {
+  test(`a clean file is shared once allowed: ${path}`, async ($, on) => {
     const { copied } = sharing(on, bytes);
-    await share($, path);
+    await runApproved($, path);
     expect(copied.length).toBe(1);
   });
 }

@@ -1,7 +1,7 @@
 import type { EngineInterface, Register } from "claude-code";
 import { CLASSIFY_RULES, classifyRequest, parseVerdict, shortSummary, type Verdict } from "./classify";
 import { TITLE_RULES, askDetail, formatReport, parseTitle, shortTitle, titleRequest, turnParts, unwrapPeer } from "./report";
-import { fileLines, pathOutsideWork, shareFile } from "./share";
+import { approvalNeeded, fileLines, shareFile } from "./share";
 import { loadReports, newReportId, reportsDir, resolveReports, writeReport, writeStatus, type ReportState, type SharedFile } from "./store";
 
 const TYPED = new Set(["composer", "bridge", "sdk"]);
@@ -148,10 +148,10 @@ export const register: Register = (on) => {
 
   on("tool.check", { tool: SHARE_FILE }, async ($, e, next) => {
     const path = String((e.input as { path?: unknown }).path ?? "");
-    const outside = await pathOutsideWork($, path).catch(() => undefined);
-    if (outside === undefined) return next(e);
-    state.askedPaths.add(outside);
-    return { decision: "ask" as const, reason: `${outside} is outside this project and the temp folders. Share it with the user's phone?` };
+    const approval = await approvalNeeded($, path).catch(() => undefined);
+    if (approval === undefined) return next(e);
+    state.askedPaths.add(approval.source);
+    return { decision: "ask" as const, reason: approval.reason };
   });
 
   on("tool.run", { tool: SHARE_FILE }, async ($, e) => {
