@@ -91,8 +91,21 @@ test("output is found when the shell redraws a tall prompt as one line", () => {
   assert.equal(outputSince("old\n\n~/code\n>", "old\n> ls\na\n\n~/code\n>", "ls", 100).text, "> ls\na\n\n~/code\n>");
 });
 
-test("output falls back to the screen when it was cleared", () => {
+test("output of a cleared screen is what is left on it", () => {
   assert.deepEqual(outputSince("a\nb\nc\n$", "$", "clear", 100), { text: "$", complete: false });
+});
+
+test("a long screen that was cleared returns what is left on it", () => {
+  const before = Array.from({ length: 20 }, (_, i) => `line ${i}`).join("\n") + "\n$";
+  assert.deepEqual(outputSince(before, "$", "clear", 100), { text: "$", complete: false });
+});
+
+test("old lines are not returned when the scrollback limit drops the first ones", () => {
+  const old = ["secret echo hi", ...Array.from({ length: 20 }, (_, i) => `line ${i}`), "earlier echo hi", "a", "b", "c", "d", "e", "$"];
+  const before = old.join("\n");
+  const after = [...old.slice(3, -1), "$ echo hi", "hi", "$"].join("\n");
+  assert.deepEqual(outputSince(before, after, "echo hi", 100), { text: "$ echo hi\nhi\n$", complete: true });
+  assert.deepEqual(outputSince(before, after, "abbr", 100), { text: "$ echo hi\nhi\n$", complete: false });
 });
 
 test("long output keeps the last lines and says it is cut", () => {
@@ -110,13 +123,13 @@ test("only new lines are returned when the command is not found", () => {
   assert.deepEqual(outputSince("secret\n$", "secret\n$ expanded\nout\n$", "abbr", 100), { text: "$ expanded\nout\n$", complete: false });
 });
 
-for (const command of ["sudo !!", "echo !$", "!ls", "^a^b", 'echo "hi!"']) {
+for (const command of ["sudo !!", "echo !$", "!ls", "^a^b", 'echo "hi!"', "!(cd x)"]) {
   test(`${command} expands history`, () => {
     assert.equal(expandsHistory(command), true);
   });
 }
 
-for (const command of ["[ ! -f x ]", "[ a != b ]", "echo hi!", "npm test"]) {
+for (const command of ["[ ! -f x ]", "[ a != b ]", "echo hi!", "npm test", "! (cd x)"]) {
   test(`${command} does not expand history`, () => {
     assert.equal(expandsHistory(command), false);
   });

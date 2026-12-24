@@ -8,6 +8,7 @@ export type TerminalDeps = { rex: Rex; processGroup(pid: number): Promise<Proces
 const SETTLE_MS = 300;
 const POLL_MS = 200;
 const CLEAR_WAIT_MS = 2_000;
+const PROMPT_HEIGHT = 5;
 
 const SHELLS = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu"]);
 export const isShell = (program?: string) => !!program && SHELLS.has(program.replace(/^-/, ""));
@@ -29,17 +30,27 @@ const startsClaude = (args: string) =>
 
 const screenLines = (screen: string) => screen.replace(/\n+$/, "").split("\n");
 
+function newLines(old: string[], lines: string[]): string[] {
+  const settled = Math.max(0, old.length - PROMPT_HEIGHT);
+  const continuesFrom = (shift: number) => {
+    for (let i = shift; i < settled; i++) if (old[i] !== lines[i - shift]) return false;
+    return true;
+  };
+  let shift = 0;
+  while (shift < settled && !continuesFrom(shift)) shift++;
+  if (settled > 0 && shift === settled) return lines;
+  const changed = lines.findIndex((line, i) => line !== old[shift + i]);
+  return changed === -1 ? [] : lines.slice(changed);
+}
+
 export function outputSince(before: string, after: string, command: string, limit: number): { text: string; complete: boolean } {
-  const old = screenLines(before);
-  const lines = screenLines(after);
-  const changed = lines.findIndex((line, i) => line !== old[i]);
-  const added = changed === -1 ? [] : lines.slice(changed);
+  const added = newLines(screenLines(before), screenLines(after));
   const start = added.findIndex((line) => line.includes(command));
   const output = start === -1 ? added : added.slice(start);
   return { text: output.slice(-limit).join("\n"), complete: start !== -1 && output.length <= limit };
 }
 
-export const expandsHistory = (command: string) => /^\^|!(?![\s=(]|$)/.test(command);
+export const expandsHistory = (command: string) => /^\^|!(?![\s=]|$)/.test(command);
 
 export function makeTerminal({ rex, processGroup, clock }: TerminalDeps) {
   async function look({ session, blockId }: Target): Promise<Foreground> {

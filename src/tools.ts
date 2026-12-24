@@ -278,6 +278,7 @@ export function makeTools(deps: ToolDeps) {
     if (typeof found === "string") return found;
     const { p, now, folder } = found;
     if (!now.atPrompt) {
+      if (isShell(now.program.name)) return `${pane}'s shell is not at an empty prompt: it is still starting or running a script. Nothing run. Try again in a few seconds; if it stays busy, the user can stop it with interrupt.`;
       return `${pane} is not at a shell prompt: ${oneLine(now.program.name ?? "an unknown program")} is running in it. Nothing run. If the user wants to stop it first, use interrupt.`;
     }
     const question = [
