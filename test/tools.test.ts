@@ -1056,6 +1056,12 @@ test("run clears the line, types the command and returns its output once confirm
   assert.deepEqual(s.ops, ["key block:u1 ctrl+c", "type block:u1 ls", "key block:u1 enter"]);
 });
 
+test("run points to logs when no output can be told apart from the old screen", async () => {
+  const s = setup({ confirm: true, rex: { capture: async () => "$" } });
+  userPane(s.windows, "block:u1", "notes");
+  assert.match(await s.tools.run({ pane: "notes", command: "ls" }), /could not be told apart.*Use logs/);
+});
+
 test("run refuses a command that expands history without asking", async () => {
   const s = setup({ confirm: true });
   userPane(s.windows, "block:u1", "notes");

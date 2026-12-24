@@ -8,7 +8,7 @@ export type TerminalDeps = { rex: Rex; processGroup(pid: number): Promise<Proces
 const SETTLE_MS = 300;
 const POLL_MS = 200;
 const CLEAR_WAIT_MS = 2_000;
-const PROMPT_HEIGHT = 5;
+const PROMPT_HEIGHT = 10;
 
 const SHELLS = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu"]);
 export const isShell = (program?: string) => !!program && SHELLS.has(program.replace(/^-/, ""));
@@ -38,9 +38,13 @@ function newLines(old: string[], lines: string[]): string[] {
   };
   let shift = 0;
   while (shift < settled && !continuesFrom(shift)) shift++;
-  if (settled > 0 && shift === settled) return lines;
-  const changed = lines.findIndex((line, i) => line !== old[shift + i]);
-  return changed === -1 ? [] : lines.slice(changed);
+  const aligned = settled === 0 || shift < settled;
+  const offset = aligned ? shift : 0;
+  const changed = lines.findIndex((line, i) => line !== old[offset + i]);
+  const added = changed === -1 ? [] : lines.slice(changed);
+  if (aligned) return added;
+  const known = new Set(old.slice(0, settled).filter((line) => line.trim() !== ""));
+  return added.some((line) => known.has(line)) ? [] : added;
 }
 
 export function outputSince(before: string, after: string, command: string, limit: number): { text: string; complete: boolean } {

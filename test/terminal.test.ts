@@ -108,6 +108,20 @@ test("old lines are not returned when the scrollback limit drops the first ones"
   assert.deepEqual(outputSince(before, after, "abbr", 100), { text: "$ echo hi\nhi\n$", complete: false });
 });
 
+test("nothing is returned when a line above the prompt changed", () => {
+  const L = Array.from({ length: 20 }, (_, i) => `line ${i}`);
+  const before = [...L, "$"].join("\n");
+  const after = [...L.slice(0, 3), "changed", ...L.slice(4), "$ ls", "a", "$"].join("\n");
+  assert.deepEqual(outputSince(before, after, "ls", 100), { text: "", complete: false });
+});
+
+test("nothing is returned when a very tall prompt collapses among old lines", () => {
+  const tall = Array.from({ length: 14 }, (_, i) => `prompt ${i}`);
+  const before = ["secret", ...tall].join("\n");
+  const after = ["secret", "> ls", "a", ...tall].join("\n");
+  assert.deepEqual(outputSince(before, after, "ls", 100), { text: "", complete: false });
+});
+
 test("long output keeps the last lines and says it is cut", () => {
   assert.deepEqual(outputSince("$", "$ seq 4\n1\n2\n3\n4\n$", "seq 4", 2), { text: "4\n$", complete: false });
 });

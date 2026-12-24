@@ -642,6 +642,7 @@ export function makeTools(deps: ToolDeps) {
         const finished = await terminal.waitForPrompt(p, RUN_WAIT_MS);
         const { text, complete } = outputSince(before, await deps.rex.capture(p.session, p.blockId, true), command, DEFAULT_LOG_LINES);
         const state = finished ? `${req.pane} is back at its prompt.` : `Still running in ${req.pane} after ${RUN_WAIT_MS / 1000} seconds. Use logs to check on it.`;
+        if (text === "") return `${state} Its output could not be told apart from what was already on the screen, so none is shown. Use logs to see the screen.`;
         return `${state} ${complete ? "Output" : "Last lines of its screen"}:\n${text}`;
       } catch (error) {
         return `The command was typed in ${req.pane}, but its output could not be read; the terminal may have closed: ${errorText(error)}`;
