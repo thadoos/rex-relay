@@ -29,8 +29,7 @@ const step = async ($: any, index = 0) => {
 test("a report's own turn is the report word for word, with no model call", { options: { display: "reply" } }, async ($, on) => {
   const { calls } = world(on);
   const received = await receive($, REPORT);
-  expect(received.text).toContain("[relay view] A report came in.");
-  expect(received.text).not.toContain("Fix PDF export crash");
+  expect(received.text).toBe(wrapped(REPORT));
   await $.turn.start({ text: received.text, turnId: "t" });
   expect(await step($)).toBe(REPORT);
   expect(calls.length).toBe(0);

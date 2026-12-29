@@ -376,7 +376,7 @@ export const register: Register = (on, options) => {
       }
     }
     const requests = [...(isReport && display === "retype" ? [RETYPE_REQUEST] : []), ...(toSend.length > 0 ? [filesRequest(toSend.map((file) => file.path))] : [])];
-    const isPosted = isReport && asReply && ENVELOPE_BODY.test(e.text);
+    const isPosted = isReport && asReply && toSend.length > 0 && ENVELOPE_BODY.test(e.text);
     const text = isPosted
       ? e.text.replace(ENVELOPE_BODY, (_, start, end) => `${start}${[SHOWN_NOTICE, ...requests].join("\n\n")}${end}`)
       : e.text.replace(ENVELOPE_END, (end) => (requests.length > 0 ? `\n\n${requests.join("\n\n")}${end}` : end));
