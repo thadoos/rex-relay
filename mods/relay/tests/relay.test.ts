@@ -28,8 +28,9 @@ const step = async ($: any, index = 0) => {
 
 test("a report's own turn is the report word for word, with no model call", { options: { display: "reply" } }, async ($, on) => {
   const { calls } = world(on);
-  await receive($, REPORT);
-  await $.turn.start({ text: wrapped(REPORT), turnId: "t" });
+  const received = await receive($, REPORT);
+  expect(received.text).toContain(`${REPORT}\n\n[relay view] The user has already been shown the report above`);
+  await $.turn.start({ text: received.text, turnId: "t" });
   expect(await step($)).toBe(REPORT);
   expect(calls.length).toBe(0);
 });
@@ -86,6 +87,7 @@ test("in retype mode the relay model is asked to repeat the report", { options: 
   const { calls } = world(on);
   const received = await receive($, REPORT);
   expect(received.text).toContain(`${REPORT}\n\n[relay view]`);
+  expect(received.text).not.toContain("already been shown");
   expect(received.text?.endsWith("\n</cross-session-message>")).toBe(true);
   await $.turn.start({ text: received.text, turnId: "t" });
   expect(await step($)).toBe("model");
@@ -681,7 +683,8 @@ for (const [label, kind] of [
     if (kind) await $.prompt.submit({ text: "show me", origin: { kind }, wait: false });
     await report($, "api", PICTURE);
     expect(passed[0]).toContain("Call SendUserFile once with these files");
-    expect(passed[0]).toContain(`display "render":\n${IMAGE}`);
+    expect(passed[0]).toContain(`unless it fails:\n${IMAGE}`);
+    expect(passed[0]).toContain("already been shown the report above");
     expect(passed[0]).toContain(`Home\nAttached file: ${IMAGE}`);
     expect(await step($)).toBe(`${REPORT}\n\nmodel`);
   });
@@ -691,7 +694,7 @@ test("a path only written in report text is neither requested nor sendable", { o
   const { passed, delivered } = pictures(on, { ...API, "api/003.json": stored("003", { body: PICTURE }) });
   await $.prompt.submit({ text: "show me", origin: { kind: "bridge" }, wait: false });
   await report($, "api", PICTURE);
-  expect(passed[0]).not.toContain("[relay view]");
+  expect(passed[0]).not.toContain("Call SendUserFile");
   expect((await sendFile($, IMAGE)).deny).toContain(NOT_SHARED);
   expect(delivered).toEqual([]);
 });

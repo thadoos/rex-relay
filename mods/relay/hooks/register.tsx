@@ -13,6 +13,7 @@ const ESCAPED_TAG = /<\\(?=\/?\s*(?:cross-session-message|teammate-message)\b)/g
 
 const ENVELOPE_END = /\n<\/cross-session-message>$/;
 const RETYPE_REQUEST = "[relay view] The user cannot see this report. Repeat it to them word for word, header included.";
+const SHOWN_NOTICE = "[relay view] The user has already been shown the report above in full. Do not repeat, quote or summarise any of it.";
 
 const SENDER_ADDRESS = /^<cross-session-message\b[^>]*?\sfrom="([^"]*)"/;
 const SENDER_NAME = /^<cross-session-message\b[^>]*?\sfrom-name="([^"]*)"/;
@@ -43,7 +44,7 @@ const ASKING_TOOLS = [
 const NOT_ASKED = "The user could not be asked, so nothing was done.";
 const OUTCOME_UNKNOWN = "The user's answer was sent, but the outcome is unknown. Check with the sessions or panes tool before trying again.";
 const filesRequest = (paths: readonly string[]) =>
-  `[relay view] The user cannot see these files yet. Call SendUserFile once with these files, status "normal" and display "render":\n${paths.join("\n")}`;
+  `[relay view] The user cannot see these files yet. Call SendUserFile once with these files, status "normal" and display "render". Write no text before the call, and only "-" after it unless it fails:\n${paths.join("\n")}`;
 
 const board = atom({ plugin: "relay-view", key: "board" } as const, [] as Worker[], { shape: "board-1" });
 const view = atom({ plugin: "relay-view", key: "view" } as const, HOME_VIEW, { shape: "view-2" });
@@ -373,13 +374,12 @@ export const register: Register = (on, options) => {
         if (display === "panel" && toSend.length === 0) return { consumed: "shown in the reports panel" };
       }
     }
-    const requests = [...(isReport && display === "retype" ? [RETYPE_REQUEST] : []), ...(toSend.length > 0 ? [filesRequest(toSend.map((file) => file.path))] : [])];
+    const requests = [...(isReport && asReply ? [SHOWN_NOTICE] : []), ...(isReport && display === "retype" ? [RETYPE_REQUEST] : []), ...(toSend.length > 0 ? [filesRequest(toSend.map((file) => file.path))] : [])];
     const given = requests.length > 0 ? { ...e, text: e.text.replace(ENVELOPE_END, (end) => `\n\n${requests.join("\n\n")}${end}`) } : e;
     if (isReport && display === "retype") return next(given);
     const result = await next(given);
     if (isReport && asReply && result.consumed === undefined) {
-      const source = toSend.length > 0 ? e.text : result.text;
-      pending.push(withoutSentFiles(unescapeTags(WRAPPER.exec(source)?.[1] ?? source), toSend));
+      pending.push(withoutSentFiles(unescapeTags(WRAPPER.exec(e.text)?.[1] ?? e.text), toSend));
       if (toSend.length > 0) awaitsFiles = true;
     }
     return result;
