@@ -59,7 +59,7 @@ All under `~/.claude/relay/` unless noted.
 - `add_repo(path, name?, desc?)` - same rules as `relay-repos add`. Before writing, I am asked to confirm with a question (see Questions) showing the resolved path, name and description. Only my answer registers; Cancel or no answer registers nothing.
 - `set_repo_desc(repo, desc)` - same rules as `relay-repos desc`; an empty `desc` clears it. Refuses an unregistered repo. Before writing, I am asked to confirm with a question showing the name and the old and new description. Cancel or no answer changes nothing. Commands, model and effort are kept.
 - `start(repo, instruction)` - refuse unknown repo. Worker name = repo name, else `<repo>-2`, `-3`... (first free among live workers). Open a tab in the repo's Rex session (see Rex sessions), label = worker name, cwd = repo path, command: `claude --name <worker> [--remote-control <worker>] --plugin-dir mods/worker --settings <env> --append-system-prompt <report-back rule> -- <instruction>`. Instruction is passed as one argv element after `--`, so it is verbatim and cannot be read as a flag. Report-back rule: replies are forwarded automatically, so never send them to `me` with SendMessage. The rule also says the relay only forwards messages and has no tools or workers, so the worker does all the work itself, including git when asked. Returns the worker name, its tab and Rex session.
-- `sessions()` - live workers from `workers.json` with each one's starting instruction, joined by name with `claude agents --json` (`status`, `state`, `waitingFor`). Drops entries whose pane is in no Rex session. Shows "waiting for permission - open tab <name>" when relevant.
+- `sessions()` - live workers from `workers.json` with each one's starting instruction, joined by name with `claude agents --json` (`status`, `state`, `waitingFor`). Each worker also gets the last 40 lines of its screen, captured on every call, so one call answers a status question without relying on chat history. Drops entries whose pane is in no Rex session. Shows "waiting for permission - open tab <name>" when relevant.
 - `logs(worker, lines=100)` - `rex capture --trim` of the worker's tab, last N lines. Refuses names not in `workers.json`.
 - `stop(worker)` - `rex block close -s <session> <block_id>`, with the session the pane is in now. Refuses names not in `workers.json`. The conversation is kept by Claude Code.
 - Workers are tracked by Rex pane (block), not tab, so layout changes never lose them. `stop` closes only the worker's pane.
@@ -106,6 +106,7 @@ All under `~/.claude/relay/` unless noted.
 - Forward my messages to workers verbatim with SendMessage.
 - Never repeat worker reports; `mods/relay` shows them. Add only a question I need to answer.
 - Never approve anything; when a worker waits on a prompt, tell me which tab.
+- Status questions: call `sessions` every time and answer from the live screens, never from earlier reports or checks. Background from a report is labelled as such.
 
 ## Known limits (accepted)
 

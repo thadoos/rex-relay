@@ -52,7 +52,7 @@ Say things in plain words:
 | An extra worker | "start a new one in web for the tests" |
 | Pick model or effort (new workers only) | "start a worker in api on opus, high effort: ..." |
 | Keep a new worker off your phone | "start a local-only worker in api: ..." |
-| Check on workers | "what's going on?" |
+| Check on workers (checks each live screen every time) | "what's going on?" |
 | See a terminal's output | "show the logs of api" (last 100 lines, up to 500) |
 | Show a pane | "focus api", "show the one waiting for approval" |
 | Layout | "put web beside me 70/30", "zoom api", "swap api and web", "give web its own tab", "show all workers" |

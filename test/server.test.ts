@@ -79,6 +79,14 @@ test("the relay agent lists every server tool, so its mod can call them", async 
   assert.deepEqual(names.filter((name) => !listed.includes(name)), []);
 });
 
+test("the relay is told to check live for every status question", async () => {
+  const { client } = await connect();
+  const sessions = (await client.listTools()).tools.find((t) => t.name === "sessions");
+  assert.match(sessions?.description ?? "", /every time the user asks about a worker's status/);
+  const agent = readFileSync(new URL("../agents/relay.md", import.meta.url), "utf8");
+  assert.match(agent, /call sessions in this same turn, every time/);
+});
+
 test("only the two question tools are hidden from the model", async () => {
   const { client } = await connect();
   const hidden = (await client.listTools()).tools.filter((t) => t._meta !== undefined);

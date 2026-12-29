@@ -254,6 +254,35 @@ test("sessions shows status and the starting instruction", async () => {
   assert.match(out, /fix the export bug/);
 });
 
+test("sessions shows what is on each worker's screen now, read again on every call", async () => {
+  const { tools, windows } = setup();
+  await tools.start({ repo: "api", instruction: "a" });
+  [...windows.values()][0].screen = Array.from({ length: 60 }, (_, i) => `line ${i}`).join("\n");
+  const first = await tools.sessions();
+  assert.match(first, /screen now \(last 40 lines\):\n  \| line 20\n/);
+  assert.match(first, /  \| line 59/);
+  assert.doesNotMatch(first, /line 19\b/);
+  [...windows.values()][0].screen = "all done";
+  const second = await tools.sessions();
+  assert.match(second, /  \| all done/);
+  assert.doesNotMatch(second, /line 59/);
+  assert.match(second, /read live just now/);
+});
+
+test("sessions still lists a worker whose screen cannot be read", async () => {
+  const { tools } = setup({ rex: { capture: async () => { throw new ExecError("block gone", 3); } } });
+  await tools.start({ repo: "api", instruction: "a" });
+  const out = await tools.sessions();
+  assert.match(out, /^api \(api/);
+  assert.match(out, /screen now: could not be read/);
+});
+
+test("sessions says when a screen is empty", async () => {
+  const { tools } = setup();
+  await tools.start({ repo: "api", instruction: "a" });
+  assert.match(await tools.sessions(), /screen now: empty/);
+});
+
 test("sessions flags a worker waiting on a permission prompt", async () => {
   const { tools, live } = setup();
   await tools.start({ repo: "api", instruction: "a" });

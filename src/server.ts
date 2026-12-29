@@ -102,7 +102,7 @@ export function createRelayServer(deps: ServerDeps): McpServer {
   );
   server.registerTool(
     "sessions",
-    { description: "List live workers with their repo, status, and starting instruction." },
+    { description: "Check live on every worker: repo, status, first instruction, and what is on its screen right now. Call it every time the user asks about a worker's status, progress or current work, even if you checked earlier or a report already covers it." },
     guarded(() => tools.sessions()),
   );
   const paneName = z.string().describe('A pane name from the panes tool: a worker, a pane the relay opened, one of the user\'s panes, or "me" for the relay\'s own pane');
@@ -112,7 +112,7 @@ export function createRelayServer(deps: ServerDeps): McpServer {
   server.registerTool(
     "logs",
     {
-      description: "Show the last lines of a pane's terminal.",
+      description: "Read the last lines of a pane's terminal live. Use it when the screen shown by sessions is not enough to answer.",
       inputSchema: { pane: paneName, lines: z.number().int().min(1).max(MAX_LOG_LINES).optional() },
     },
     guarded((a: { pane: string; lines?: number }) => tools.logs(a)),
