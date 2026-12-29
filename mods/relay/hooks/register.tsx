@@ -12,8 +12,9 @@ const HEADER = /^# (\[[^\]\n]+\][^\n]*)(?:\n|$)/;
 const ESCAPED_TAG = /<\\(?=\/?\s*(?:cross-session-message|teammate-message)\b)/gi;
 
 const ENVELOPE_END = /\n<\/cross-session-message>$/;
+const ENVELOPE_BODY = /^(<cross-session-message\b[^>]*>\n)[\s\S]*(\n<\/cross-session-message>)$/;
 const RETYPE_REQUEST = "[relay view] The user cannot see this report. Repeat it to them word for word, header included.";
-const SHOWN_NOTICE = "[relay view] The user has already been shown the report above in full. Do not repeat, quote or summarise any of it.";
+const SHOWN_NOTICE = "[relay view] A report came in. Its full text is posted to the user in the reply below. Do not write, guess or summarise it.";
 
 const SENDER_ADDRESS = /^<cross-session-message\b[^>]*?\sfrom="([^"]*)"/;
 const SENDER_NAME = /^<cross-session-message\b[^>]*?\sfrom-name="([^"]*)"/;
@@ -374,8 +375,12 @@ export const register: Register = (on, options) => {
         if (display === "panel" && toSend.length === 0) return { consumed: "shown in the reports panel" };
       }
     }
-    const requests = [...(isReport && asReply ? [SHOWN_NOTICE] : []), ...(isReport && display === "retype" ? [RETYPE_REQUEST] : []), ...(toSend.length > 0 ? [filesRequest(toSend.map((file) => file.path))] : [])];
-    const given = requests.length > 0 ? { ...e, text: e.text.replace(ENVELOPE_END, (end) => `\n\n${requests.join("\n\n")}${end}`) } : e;
+    const requests = [...(isReport && display === "retype" ? [RETYPE_REQUEST] : []), ...(toSend.length > 0 ? [filesRequest(toSend.map((file) => file.path))] : [])];
+    const isPosted = isReport && asReply && ENVELOPE_BODY.test(e.text);
+    const text = isPosted
+      ? e.text.replace(ENVELOPE_BODY, (_, start, end) => `${start}${[SHOWN_NOTICE, ...requests].join("\n\n")}${end}`)
+      : e.text.replace(ENVELOPE_END, (end) => (requests.length > 0 ? `\n\n${requests.join("\n\n")}${end}` : end));
+    const given = { ...e, text };
     if (isReport && display === "retype") return next(given);
     const result = await next(given);
     if (isReport && asReply && result.consumed === undefined) {

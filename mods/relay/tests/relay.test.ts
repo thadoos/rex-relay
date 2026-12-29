@@ -29,7 +29,8 @@ const step = async ($: any, index = 0) => {
 test("a report's own turn is the report word for word, with no model call", { options: { display: "reply" } }, async ($, on) => {
   const { calls } = world(on);
   const received = await receive($, REPORT);
-  expect(received.text).toContain(`${REPORT}\n\n[relay view] The user has already been shown the report above`);
+  expect(received.text).toContain("[relay view] A report came in.");
+  expect(received.text).not.toContain("Fix PDF export crash");
   await $.turn.start({ text: received.text, turnId: "t" });
   expect(await step($)).toBe(REPORT);
   expect(calls.length).toBe(0);
@@ -87,7 +88,7 @@ test("in retype mode the relay model is asked to repeat the report", { options: 
   const { calls } = world(on);
   const received = await receive($, REPORT);
   expect(received.text).toContain(`${REPORT}\n\n[relay view]`);
-  expect(received.text).not.toContain("already been shown");
+  expect(received.text).not.toContain("A report came in");
   expect(received.text?.endsWith("\n</cross-session-message>")).toBe(true);
   await $.turn.start({ text: received.text, turnId: "t" });
   expect(await step($)).toBe("model");
@@ -684,8 +685,8 @@ for (const [label, kind] of [
     await report($, "api", PICTURE);
     expect(passed[0]).toContain("Call SendUserFile once with these files");
     expect(passed[0]).toContain(`unless it fails:\n${IMAGE}`);
-    expect(passed[0]).toContain("already been shown the report above");
-    expect(passed[0]).toContain(`Home\nAttached file: ${IMAGE}`);
+    expect(passed[0]).toContain("A report came in");
+    expect(passed[0]).not.toContain("Fix PDF export crash");
     expect(await step($)).toBe(`${REPORT}\n\nmodel`);
   });
 }
