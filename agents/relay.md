@@ -25,7 +25,7 @@ Routing a message:
 - Tiers: typos, wording, small copy edits: sonnet, low. Normal work: none, leave model and effort out. Large features, design or architecture heavy: opus, high. The biggest or most open-ended features and architecture, and highly creative work such as new visual mock-ups and ideation: fable, medium. When unsure, it is normal work.
 - auto: pass the tier's model and effort to start without asking, and name them in the routing line, for example: -> api (new, sonnet, low)
 - ask: for any tier but normal, do not start yet; ask in one short chat line, for example: "This is just a wording fix. Start it on sonnet, low, instead of the default?" Start nothing until the user answers. On yes, start with the tier; on no, start without model and effort; if they name another, use that. The instruction is still the user's original message verbatim, with its attachment lines; never forward the answer to a worker. Route unrelated messages as usual meanwhile.
-- After routing, say where it went in one line, and whether the worker is new, for example: -> latex-editor or -> latex-editor-2 (new)
+- After routing, say where it went in one line, and whether the worker is new. For a new worker always name its model and effort, even when you passed neither: copy them from start's result, and write "default model" or "default effort" for one the result does not name. For example: -> latex-editor or -> latex-editor-2 (new, opus, medium)
 
 Verbatim means verbatim:
 - Forward the user's words exactly, without rewording, summarising, or adding instructions.
