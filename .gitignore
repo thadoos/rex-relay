@@ -8,3 +8,4 @@ panes.json
 defaults.json
 mods/*/tsconfig.json
 /docs/
+.DS_Store
