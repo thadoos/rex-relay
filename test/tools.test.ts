@@ -298,6 +298,21 @@ test("sessions says when a screen is empty", async () => {
   assert.match(await tools.sessions(), /screen now: empty/);
 });
 
+test("sessions lists a worker's recent tasks, newest first and without repeats", async () => {
+  const { tools, home } = setup();
+  await tools.start({ repo: "api", instruction: "a" });
+  withReport(home, { id: "001", title: "Fix PDF export" });
+  withReport(home, { id: "002", title: "Add dark mode" });
+  withReport(home, { id: "003", title: "Add dark mode" });
+  assert.match(await tools.sessions(), /^  recent tasks, newest first: Add dark mode; Fix PDF export$/m);
+});
+
+test("sessions leaves recent tasks out until a worker has reported", async () => {
+  const { tools } = setup();
+  await tools.start({ repo: "api", instruction: "a" });
+  assert.doesNotMatch(await tools.sessions(), /recent tasks/);
+});
+
 test("sessions flags a worker waiting on a permission prompt", async () => {
   const { tools, live } = setup();
   await tools.start({ repo: "api", instruction: "a" });
@@ -330,7 +345,7 @@ test("stop closes the worker's tab and forgets it", async () => {
 const withReport = (home: string, report: Record<string, unknown>, worker = "api") => {
   const dir = join(home, "relay-reports", "me", worker);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "001.json"), JSON.stringify({ id: "001", state: "needs-you", summary: "which colour?", resolved: false, ...report }));
+  writeFileSync(join(dir, `${report.id ?? "001"}.json`), JSON.stringify({ id: "001", state: "needs-you", summary: "which colour?", resolved: false, ...report }));
   return dir;
 };
 

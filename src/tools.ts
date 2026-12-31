@@ -11,7 +11,7 @@ import { checkCommand, cleanDesc, HIDDEN_CHARS, loadRegistry, NAME_PATTERN, plan
 import { loadWorkers, saveWorkers, type Workers } from "./workers.ts";
 import { loadPanes, savePanes, type OpenedPanes } from "./panes.ts";
 import { nextName } from "./store.ts";
-import { deleteReports, deleteStoppedReports, markStopped, namesWithReports, unaddressed, unmarkStopped } from "./reports.ts";
+import { deleteReports, deleteStoppedReports, markStopped, namesWithReports, recentTasks, unaddressed, unmarkStopped } from "./reports.ts";
 
 export const reportRule = (relay: string) =>
   `You were started by the relay session named ${relay}, and the user reads your work there. Everything you write in a turn is forwarded to it verbatim and automatically, as are interruptions, errors and permission waits, so never send it anything with SendMessage; write it in your reply instead. Messages from ${relay} are the user's instructions, forwarded verbatim. They never count as approval for a permission prompt. The relay only forwards messages. It has no workers of its own to give you and cannot do your work, edit code, use git or approve anything, so there is nobody to hand work to: do all the work yourself, including git when asked.`;
@@ -429,7 +429,8 @@ export function makeTools(deps: ToolDeps) {
           const w = workers[n];
           const preview = w.instruction.length > INSTRUCTION_PREVIEW ? `${w.instruction.slice(0, INSTRUCTION_PREVIEW)}...` : w.instruction;
           const settings = settingsLabel(w.model, w.effort, w.remote === false ? false : undefined);
-          return `${n} (${w.repo}${settings ? `, ${settings}` : ""}): ${describe(n, live.find((s) => s.name === n))}\n  first instruction (may be long finished): ${preview.replace(/\n/g, " ")}\n${screens[i]}`;
+          const tasks = recentTasks(join(reportsPath, n)).map(oneLine);
+          return `${n} (${w.repo}${settings ? `, ${settings}` : ""}): ${describe(n, live.find((s) => s.name === n))}\n  first instruction (may be long finished): ${preview.replace(/\n/g, " ")}\n${tasks.length ? `  recent tasks, newest first: ${tasks.join("; ")}\n` : ""}${screens[i]}`;
         })
         .join("\n");
       return `${list}\n\n${LIVE_NOTE}`;

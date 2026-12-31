@@ -1,10 +1,11 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-type Report = { id: string; state: string; summary: string; resolved: boolean };
+type Report = { id: string; state: string; summary: string; resolved: boolean; title?: string };
 
 const NOT_REPORTS = new Set(["status.json", "relay.json"]);
 const STOPPED = "stopped";
+const RECENT_TASKS = 5;
 
 const reportFiles = (dir: string) => {
   try {
@@ -32,6 +33,14 @@ export function unaddressed(dir: string): string[] {
     .filter((report): report is Report => !!report && !report.resolved)
     .filter((report) => report.state !== "done" || !seen.has(report.id))
     .map((report) => `${report.state === "done" ? "unread" : report.state}: ${report.summary}`);
+}
+
+export function recentTasks(dir: string): string[] {
+  const titles = reportFiles(dir)
+    .reverse()
+    .map((file) => read<Report>(join(dir, file))?.title)
+    .filter((title): title is string => typeof title === "string" && title.trim() !== "");
+  return [...new Set(titles)].slice(0, RECENT_TASKS);
 }
 
 export const deleteReports = (dir: string): void => rmSync(dir, { recursive: true, force: true });

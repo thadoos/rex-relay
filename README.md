@@ -59,7 +59,8 @@ Say things in plain words:
 | --- | --- |
 | Register a repo | "register ~/code/web" |
 | Start a worker | "in web, fix the header" |
-| An extra worker | "start a new one in web for the tests" |
+| Force a new worker | "start a new one in web for the tests" |
+| Force an existing worker | "web-2: also update the docs" |
 | Pick model or effort (new workers only) | "start a worker in api on opus, high effort: ..." |
 | Keep a new worker off your phone | "start a local-only worker in api: ..." |
 | Check on workers (checks each live screen every time) | "what's going on?" |
@@ -73,7 +74,8 @@ Say things in plain words:
 | Close a pane | "close shell" |
 | Stop a worker | "stop web-2" |
 
-- With no worker in the repo, the relay starts one. With one, it sends your message there; a busy worker picks it up between steps. With several, it asks which.
+- The relay picks the worker for you. A message related to a worker's current or recent task goes to that worker; a busy one picks it up between steps. An unrelated task starts a new worker. Name a worker or say "new" to decide yourself. It asks only when several workers match equally.
+- Workers in one repo share the same checkout, so parallel tasks there can touch the same files.
 - Workers are named after the repo: `web`, `web-2`, and so on. Each repo gets a Rex session with the same name.
 - For a running worker, change model or effort by typing `/model` or `/effort` in its tab.
 - The relay can choose a new worker's model and effort from the task: `relay-repos defaults --suggest auto` picks without asking, `ask` checks with you first, and `off` (the default) does neither. Small wording edits get sonnet, low; large or design-heavy work opus, high; the most open-ended or creative work fable, medium; normal work keeps your defaults. It never applies when you name a model or effort, or the repo has its own.
@@ -102,7 +104,7 @@ relay-repos cmd add dev "npm run dev" --repo web
 
 ### Forwarding and attachments
 
-Your words are forwarded as typed. To address one of several workers, name it, for example `web-2: also update the docs`.
+Your words are forwarded as typed. To choose the worker yourself, name it, for example `web-2: also update the docs`.
 
 Images (PNG, JPEG, GIF, WebP) and PDFs you attach are saved to `~/.claude/relay-attachments`, and the worker gets `Attached file: <path>` lines after your message. You are told if one was not saved. Saved files are deleted after 7 days.
 

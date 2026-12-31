@@ -59,7 +59,7 @@ All under `~/.claude/relay/` unless noted.
 - `add_repo(path, name?, desc?)` - same rules as `relay-repos add`. Before writing, I am asked to confirm with a question (see Questions) showing the resolved path, name and description. Only my answer registers; Cancel or no answer registers nothing.
 - `set_repo_desc(repo, desc)` - same rules as `relay-repos desc`; an empty `desc` clears it. Refuses an unregistered repo. Before writing, I am asked to confirm with a question showing the name and the old and new description. Cancel or no answer changes nothing. Commands, model and effort are kept.
 - `start(repo, instruction)` - refuse unknown repo. Worker name = repo name, else `<repo>-2`, `-3`... (first free among live workers). Open a tab in the repo's Rex session (see Rex sessions), label = worker name, cwd = repo path, command: `claude --name <worker> [--remote-control <worker>] --plugin-dir mods/worker --settings <env> --append-system-prompt <report-back rule> -- <instruction>`. Instruction is passed as one argv element after `--`, so it is verbatim and cannot be read as a flag. Report-back rule: replies are forwarded automatically, so never send them to `me` with SendMessage. The rule also says the relay only forwards messages and has no tools or workers, so the worker does all the work itself, including git when asked. Returns the worker name, its tab and Rex session.
-- `sessions()` - live workers from `workers.json` with each one's starting instruction, joined by name with `claude agents --json` (`status`, `state`, `waitingFor`). Each worker also gets the last 40 lines of its screen, captured on every call, so one call answers a status question without relying on chat history. Drops entries whose pane is in no Rex session. Shows "waiting for permission - open tab <name>" when relevant.
+- `sessions()` - live workers from `workers.json` with each one's starting instruction and up to 5 recent task titles from its reports (used for routing), joined by name with `claude agents --json` (`status`, `state`, `waitingFor`). Each worker also gets the last 40 lines of its screen, captured on every call, so one call answers a status question without relying on chat history. Drops entries whose pane is in no Rex session. Shows "waiting for permission - open tab <name>" when relevant.
 - `logs(worker, lines=100)` - `rex capture --trim` of the worker's tab, last N lines. Refuses names not in `workers.json`.
 - `stop(worker)` - `rex block close -s <session> <block_id>`, with the session the pane is in now. Refuses names not in `workers.json`. The conversation is kept by Claude Code.
 - Workers are tracked by Rex pane (block), not tab, so layout changes never lose them. `stop` closes only the worker's pane.
@@ -100,7 +100,7 @@ All under `~/.claude/relay/` unless noted.
 
 - Never read or change code. Run commands only through `open_pane`, `run` and `interrupt`, when I ask. Use only the relay tools, SendMessage, ListAgents.
 - Pick the repo from my words and the repo descriptions. If two repos could match, ask.
-- Routing: no worker in that repo -> start one. One worker -> send to it (a busy worker picks it up between steps). Several -> ask which, unless I named it. Start an extra worker only when I say so ("new", "separately", "in parallel").
+- Routing: my explicit choice wins (a named worker, or "new", "separately", "in parallel"). No worker in that repo -> start one. Otherwise call `sessions` and compare: related to a worker's current or recent task -> send to it, unrelated -> start a new worker, both without asking. Follow-ups and answers go to the worker they are about. Ask only when several match equally; when unsure whether it is related, start a new one.
 - Say where each message went in one line, e.g. `-> latex-editor`.
 - Stop workers only when I ask. Register a repo only when I ask, and only through `add_repo`. Change a repo's description only when I ask, and only through `set_repo_desc`.
 - Forward my messages to workers verbatim with SendMessage.
@@ -144,4 +144,4 @@ All under `~/.claude/relay/` unless noted.
 6. A worker waiting on a permission prompt shows as waiting in `sessions`, and the relay does not answer it.
 7. `logs`/`stop` refuse names that are not relay workers.
 8. `add_repo` registers only after I confirm in the question; Cancel registers nothing.
-9. Routing: a second message for a repo with one live worker goes to that worker, not a new one.
+9. Routing: with one live worker in a repo, a related message goes to that worker and an unrelated task starts a new one, both without a question. Naming a worker or saying "new" overrides this.

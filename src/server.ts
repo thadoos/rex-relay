@@ -102,7 +102,7 @@ export function createRelayServer(deps: ServerDeps): McpServer {
   );
   server.registerTool(
     "sessions",
-    { description: "Check live on every worker: repo, status, first instruction, and what is on its screen right now. Call it every time the user asks about a worker's status, progress or current work, even if you checked earlier or a report already covers it." },
+    { description: "Check live on every worker: repo, status, first instruction, recent tasks, and what is on its screen right now. Call it every time the user asks about a worker's status, progress or current work, even if you checked earlier or a report already covers it. Also call it before routing a task to a repo that has workers." },
     guarded(() => tools.sessions()),
   );
   const paneName = z.string().describe('A pane name from the panes tool: a worker, a pane the relay opened, one of the user\'s panes, or "me" for the relay\'s own pane');
