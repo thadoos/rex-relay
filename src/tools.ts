@@ -121,15 +121,27 @@ export function makeTools(deps: ToolDeps) {
     return kept;
   }
 
+  async function closeEmptySessions(sessions: SessionRef[]): Promise<SessionRef[]> {
+    const reg = loadRegistry(registryPath);
+    const kept = await Promise.all(sessions.map(async (s) => {
+      const closed = Object.hasOwn(reg, s.label) && (await deps.rex.closeIfEmpty(s.id).catch(() => false));
+      return closed ? [] : [s];
+    }));
+    return kept.flat();
+  }
+
   async function track(): Promise<Scan> {
     const workers = loadWorkers(workersPath);
     const opened = loadPanes(panesPath);
-    const sessions = await rex(() => deps.rex.sessions());
-    const listed = await Promise.all(sessions.map((s) => rex(() => deps.rex.blocks(s.id))));
+    const found = await rex(() => deps.rex.sessions());
+    const listed = await Promise.all(found.map((s) => rex(() => deps.rex.blocks(s.id))));
     const blocks = new Map<string, Located>();
-    sessions.forEach((s, i) => {
+    found.forEach((s, i) => {
       for (const [id, info] of listed[i] ?? []) blocks.set(id, { session: s.id, sessionLabel: s.label, ...info });
     });
+    const empty = found.filter((_, i) => listed[i]?.size === 0);
+    const left = new Set(await closeEmptySessions(empty));
+    const sessions = found.filter((s) => !empty.includes(s) || left.has(s));
     return {
       workers: keepLive(workersPath, workers, blocks, saveWorkers),
       opened: keepLive(panesPath, opened, blocks, savePanes),
@@ -138,6 +150,13 @@ export function makeTools(deps: ToolDeps) {
       relaySession: deps.relayBlock ? blocks.get(deps.relayBlock)?.session : undefined,
     };
   }
+
+  const serialThenTidy = <A extends unknown[], R>(fn: (...args: A) => Promise<R>) =>
+    serial(async (...args: A): Promise<R> => {
+      const result = await fn(...args);
+      await deps.rex.sessions().then(closeEmptySessions).catch(() => undefined);
+      return result;
+    });
 
   function visible(scan: Scan): Array<[string, Located]> {
     const reg = loadRegistry(registryPath);
@@ -493,7 +512,7 @@ export function makeTools(deps: ToolDeps) {
       return `selected ${pane}'s tab in its Rex session. To also switch the Rex window to it, the user can turn on Remote Control in Rex Settings under General.`;
     }),
 
-    place: serial(async ({ pane, next_to, side = "right", ratio }: { pane: string; next_to: string; side?: Side; ratio?: number }) => {
+    place: serialThenTidy(async ({ pane, next_to, side = "right", ratio }: { pane: string; next_to: string; side?: Side; ratio?: number }) => {
       const pair = await panePair(pane, next_to);
       if (typeof pair === "string") return pair;
       const [scan, moved, anchor] = pair;
@@ -501,7 +520,7 @@ export function makeTools(deps: ToolDeps) {
       return `${pane} is now ${placeWords(side, next_to)}.`;
     }),
 
-    ownTab: serial(async ({ pane }: { pane: string }) => {
+    ownTab: serialThenTidy(async ({ pane }: { pane: string }) => {
       const found = await resolveOne(pane);
       if (typeof found === "string") return found;
       const [scan, p] = found;
@@ -541,7 +560,7 @@ export function makeTools(deps: ToolDeps) {
       return `swapped ${pane} and ${other}.`;
     }),
 
-    showAll: serial(async () => {
+    showAll: serialThenTidy(async () => {
       const scan = await track();
       const { workers } = scan;
       const names = Object.keys(workers).sort((a, b) => workers[a].startedAt.localeCompare(workers[b].startedAt) || a.localeCompare(b));
@@ -628,7 +647,7 @@ export function makeTools(deps: ToolDeps) {
       return `running ${label} (${command}) ${where}, in ${cwd}${saved}, as ${name}. When it stops, the pane stays open as a shell.`;
     }),
 
-    closePane: serial(async ({ pane }: { pane: string }) => {
+    closePane: serialThenTidy(async ({ pane }: { pane: string }) => {
       const found = await resolveOne(pane);
       if (typeof found === "string") return found;
       const [scan, p] = found;
@@ -653,6 +672,41 @@ export function makeTools(deps: ToolDeps) {
         savePanes(panesPath, rest);
       }
       return `closed ${pane}.`;
+    }),
+
+    closeSession: serial(async ({ session }: { session?: string }) => {
+      const before = await rex(() => deps.rex.sessions());
+      const scan = await track();
+      const names = (list: SessionRef[]) => list.map((s) => oneLine(s.label)).join(", ");
+      const cleared = before.filter((s) => !scan.sessions.some((left) => left.id === s.id));
+      if (session === undefined) {
+        if (cleared.length === 0) return "No repo has an empty Rex session.";
+        return `closed ${cleared.length} empty Rex session${cleared.length === 1 ? "" : "s"}: ${names(cleared)}.`;
+      }
+      const done = `closed the ${session} Rex session.`;
+      const named = scan.sessions.filter((s) => s.label === session);
+      if (named.length === 0) {
+        if (cleared.some((s) => s.label === session)) return done;
+        return `There is no Rex session named ${session}. Open sessions: ${names(scan.sessions)}.`;
+      }
+      if (named.length > 1) return `${named.length} Rex sessions are named ${session}. The user can close the right one in Rex.`;
+      const { id } = named[0];
+      if (id === scan.relaySession) return `The relay is running in the ${session} Rex session, so it cannot close it.`;
+      const working = Object.keys(scan.workers).filter((n) => scan.blocks.get(scan.workers[n].blockId)?.session === id).sort();
+      if (working.length) return `The ${session} Rex session still has workers: ${working.join(", ")}. Stop them first, and only if the user asks.`;
+      const inside = [...scan.blocks].filter(([, b]) => b.session === id);
+      if (inside.length === 0) {
+        if (await rex(() => deps.rex.closeIfEmpty(id))) return done;
+        return `Something was just opened in the ${session} Rex session, so it was left open.`;
+      }
+      const open = await Promise.all(inside.map(async ([blockId, b]) => {
+        const program = await rex(() => deps.rex.program(id, blockId));
+        return `- ${oneLine(b.label || "pane")}: ${oneLine(program.name ?? "unknown")} in ${oneLine(program.cwd ?? "unknown folder")}`;
+      }));
+      const message = ["Close this Rex session?", `Session: ${oneLine(session)}`, "Open in it:", ...open, "Everything running in it will be stopped."].join("\n");
+      if (!(await deps.confirm(message, "Close"))) return `The user did not confirm. The ${session} Rex session was left open.`;
+      await rex(() => deps.rex.closeSession(id));
+      return done;
     }),
 
     run: async (req: { pane: string; command: string }): Promise<string> => {
@@ -681,7 +735,7 @@ export function makeTools(deps: ToolDeps) {
       }
     },
 
-    stop: serial(async ({ worker }: { worker: string }) => {
+    stop: serialThenTidy(async ({ worker }: { worker: string }) => {
       const { workers, blocks } = await track();
       const w = workers[worker];
       if (!w) return notWorker(worker);

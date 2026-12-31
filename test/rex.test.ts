@@ -76,6 +76,32 @@ test("capture and closeBlock target the pane", async () => {
   ]);
 });
 
+test("closeIfEmpty ends a session with no panes", async () => {
+  const { calls, exec } = recorder({ "block ls": JSON.stringify({ blocks: [] }) });
+  assert.equal(await realRex("/rex", exec).closeIfEmpty("session:s"), true);
+  assert.deepEqual(args(calls), [
+    ["block", "ls", "-s", "session:s", "--json", "--short=false"],
+    ["kill", "session:s"],
+  ]);
+});
+
+test("closeIfEmpty leaves a session that has a pane", async () => {
+  const { calls, exec } = recorder({ "block ls": JSON.stringify({ blocks: [{ block_id: "block:1", window_id: "window:1" }] }) });
+  assert.equal(await realRex("/rex", exec).closeIfEmpty("session:s"), false);
+  assert.deepEqual(args(calls), [["block", "ls", "-s", "session:s", "--json", "--short=false"]]);
+});
+
+test("closeIfEmpty counts a missing session as gone", async () => {
+  const exec: Exec = async () => { throw new ExecError("session target not found", 3); };
+  assert.equal(await realRex("/rex", exec).closeIfEmpty("session:s"), true);
+});
+
+test("closeSession ends the session by id", async () => {
+  const { calls, exec } = recorder({});
+  await realRex("/rex", exec).closeSession("session:s");
+  assert.deepEqual(args(calls), [["kill", "session:s"]]);
+});
+
 test("input reads the pane's input mode, taking a missing field as true", async () => {
   const { calls, exec } = recorder({ "block call": JSON.stringify({ echo: false }) });
   assert.deepEqual(await realRex("/rex", exec).input("session:s", "block:1"), { echo: false, canonical: true });

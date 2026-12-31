@@ -18,6 +18,8 @@ const rex: Rex = {
   sendText: async () => {},
   sendKey: async () => {},
   closeBlock: async () => {},
+  closeIfEmpty: async () => false,
+  closeSession: async () => {},
   focusBlock: async () => "shown" as const,
   moveBlock: async () => {},
   swapBlocks: async () => {},
@@ -63,11 +65,11 @@ const report = (home: string, id: string, summary: string) => {
   writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id, state: "needs-you", summary, resolved: false }));
 };
 
-test("the server exposes exactly the twenty relay tools", async () => {
+test("the server exposes exactly the twenty-one relay tools", async () => {
   const { client } = await connect();
   const names = (await client.listTools()).tools.map((t) => t.name).sort();
   assert.deepEqual(names, [
-    "add_repo", "answer_question", "close_pane", "focus", "interrupt", "logs", "open_pane", "own_tab", "panes", "pending_question", "place", "repos", "run", "sessions", "set_repo_desc", "show_all", "start", "stop", "swap", "zoom",
+    "add_repo", "answer_question", "close_pane", "close_session", "focus", "interrupt", "logs", "open_pane", "own_tab", "panes", "pending_question", "place", "repos", "run", "sessions", "set_repo_desc", "show_all", "start", "stop", "swap", "zoom",
   ]);
 });
 
@@ -143,6 +145,17 @@ test("close_pane asks, then closes only on yes", async () => {
   assert.match((await answer(first, "Cancel")).text, /did not confirm/);
   assert.equal(closed, 0);
   assert.match((await answer(await ask("close_pane", { pane: "api" }), "Close")).text, /closed api/);
+  assert.equal(closed, 1);
+});
+
+test("close_session asks, then closes only on yes", async () => {
+  let closed = 0;
+  const { ask, question, answer } = await connect({ closeSession: async () => { closed++; } });
+  const first = await ask("close_session", { session: "api" });
+  assert.deepEqual((await question(first)).options, ["Close", "Cancel"]);
+  assert.match((await answer(first, "Cancel")).text, /did not confirm/);
+  assert.equal(closed, 0);
+  assert.match((await answer(await ask("close_session", { session: "api" }), "Close")).text, /closed the api Rex session/);
   assert.equal(closed, 1);
 });
 

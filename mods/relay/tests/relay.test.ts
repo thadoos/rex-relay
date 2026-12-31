@@ -731,7 +731,7 @@ const questioned = (
     if (answer === null) return { deny: "dismissed" };
     return { result: { questions: e.questions, answers: { [question]: answer } } };
   });
-  for (const tool of ["mcp__relay__close_pane", "mcp__relay__logs", "mcp__relay__run", "mcp__relay__interrupt"]) {
+  for (const tool of ["mcp__relay__close_pane", "mcp__relay__close_session", "mcp__relay__logs","mcp__relay__run", "mcp__relay__interrupt"]) {
     on("tool.call", { tool }, () => {
       ran.push(tool);
       return { result };
@@ -759,6 +759,17 @@ test("a relay question is asked once and its answer gives the final text", async
     { tool: "answer_question", args: { id: FIRST, choice: "Close" }, asApp: true },
   ]);
   expect(ran).toEqual(["mcp__relay__close_pane"]);
+});
+
+test("a close_session question is asked once and its answer gives the final text", async ($, on) => {
+  const { ran, asked, calls } = questioned(on, { outcomes: ["closed the api Rex session."] });
+  expect((await $.tool.call({ tool: "mcp__relay__close_session", session: "api" })).result).toBe("closed the api Rex session.");
+  expect(asked).toEqual([{ question: "Close this pane?", options: ["Close", "Cancel"] }]);
+  expect(calls).toEqual([
+    { tool: "pending_question", args: { id: FIRST }, asApp: true },
+    { tool: "answer_question", args: { id: FIRST, choice: "Close" }, asApp: true },
+  ]);
+  expect(ran).toEqual(["mcp__relay__close_session"]);
 });
 
 test("a run question is asked once and its answer gives the output", async ($, on) => {

@@ -192,6 +192,14 @@ export function createRelayServer(deps: ServerDeps): McpServer {
     guarded((a: { pane: string }) => tools.closePane(a)),
   );
   server.registerTool(
+    "close_session",
+    {
+      description: "Close a Rex session (one entry in the Rex sidebar, usually named after a repo). With no name, closes every empty session named after a repo. Asks the user in a pop-up first when terminals are open in it, and refuses while workers are in it. Use only when the user asks.",
+      inputSchema: { session: z.string().optional().describe("The Rex session's name, usually the repo name; leave out to close all empty ones") },
+    },
+    guarded((a: { session?: string }) => tools.closeSession(a)),
+  );
+  server.registerTool(
     "run",
     {
       description: "Type one command into an open terminal that is at its shell prompt, and return its output. Always asks the user in a pop-up first. Never works in a worker's or any Claude session's pane. Use only when the user asks to run something in an open terminal.",

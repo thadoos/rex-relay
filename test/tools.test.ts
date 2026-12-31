@@ -30,7 +30,10 @@ const fakeRex = () => {
   const ops: string[] = [];
   let n = 0;
   let own = 0;
-  const exists = (session: string) => [...windows.values()].some((p) => p.session === session);
+  const emptied = new Set<string>();
+  const ended: string[] = [];
+  const hasPanes = (session: string) => [...windows.values()].some((p) => p.session === session);
+  const exists = (session: string) => hasPanes(session) || emptied.has(session);
   const paneIn = (session: string, id: string) => {
     const p = windows.get(id);
     if (p?.session !== session) throw new ExecError(`block ${id} not found in ${session}`, 3);
@@ -38,7 +41,7 @@ const fakeRex = () => {
   };
   const rex: Rex = {
     async sessions() {
-      return [...new Set([...windows.values()].map((p) => p.session))].map((id) => ({ id, label: labels.get(id) ?? id }));
+      return [...new Set([...[...windows.values()].map((p) => p.session), ...emptied])].map((id) => ({ id, label: labels.get(id) ?? id }));
     },
     async newSession(o) {
       const session = `session:${o.label}`;
@@ -82,7 +85,20 @@ const fakeRex = () => {
     async closeBlock(s, id) {
       paneIn(s, id);
       windows.delete(id);
+      if (!hasPanes(s)) emptied.add(s);
       ops.push(`close ${id}`);
+    },
+    async closeIfEmpty(session) {
+      if (hasPanes(session)) return false;
+      emptied.delete(session);
+      ended.push(session);
+      return true;
+    },
+    async closeSession(session) {
+      if (!exists(session)) throw missing();
+      for (const [id, p] of windows) if (p.session === session) windows.delete(id);
+      emptied.delete(session);
+      ended.push(session);
     },
     async focusBlock(s, id) {
       paneIn(s, id);
@@ -113,6 +129,7 @@ const fakeRex = () => {
       const moving = [...windows.values()].filter((p) => p.session === from && p.windowId === windowId);
       if (moving.length === 0 || !exists(to)) throw missing();
       for (const p of moving) p.session = to;
+      if (!hasPanes(from)) emptied.add(from);
       ops.push(`window ${windowId} ${from} ${to}`);
     },
     async openTerminal(o) {
@@ -125,7 +142,7 @@ const fakeRex = () => {
       return { blockId: `block:${n}`, windowId: o.anchor ? undefined : windowId };
     },
   };
-  return { rex, windows, labels, ops };
+  return { rex, windows, labels, ops, emptied, ended };
 };
 
 const setup = (opts: { busy?: boolean; live?: LiveSession[]; confirm?: boolean; rex?: Partial<Rex>; onConfirm?: () => void; relayBlock?: string; choose?: (options: string[]) => string | null; group?: Process[]; clock?: Clock } = {}) => {
@@ -168,7 +185,7 @@ const setup = (opts: { busy?: boolean; live?: LiveSession[]; confirm?: boolean; 
     processGroup: async (pid) => opts.group ?? [{ pid, args: "-zsh" }],
     clock: opts.clock ?? { now: () => time, sleep: async (ms) => { time += ms; } },
   });
-  return { tools, windows, labels, ops, live, home, repo, prompts };
+  return { tools, windows, labels, ops, emptied: fake.emptied, ended: fake.ended, live, home, repo, prompts };
 };
 
 test("nextName counts up from the base name", () => {
@@ -340,6 +357,74 @@ test("stop closes the worker's tab and forgets it", async () => {
   assert.match(await tools.stop({ worker: "api" }), /closed api/);
   assert.equal(windows.size, 0);
   assert.match(await tools.logs({ pane: "api" }), /no pane named api/);
+});
+
+test("stop ends the repo's Rex session once nothing is left in it", async () => {
+  const { tools, emptied, ended } = setup();
+  await tools.start({ repo: "api", instruction: "a" });
+  await tools.stop({ worker: "api" });
+  assert.deepEqual(ended, ["session:api"]);
+  assert.equal(emptied.size, 0);
+});
+
+test("stop keeps the repo's session while another pane is open in it", async () => {
+  const { tools, ended } = setup();
+  await tools.start({ repo: "api", instruction: "a" });
+  await tools.openPane({ repo: "api" });
+  await tools.stop({ worker: "api" });
+  assert.deepEqual(ended, []);
+});
+
+test("moving a repo's last pane away ends its session", async () => {
+  const { tools, ended } = setup({ relayBlock: "block:me" });
+  await tools.start({ repo: "api", instruction: "a" });
+  await tools.place({ pane: "api", next_to: "me" });
+  assert.deepEqual(ended, ["session:api"]);
+  await tools.stop({ worker: "api" });
+  assert.deepEqual(ended, ["session:api"]);
+});
+
+test("own_tab ends the session it leaves empty", async () => {
+  const { tools, ended } = setup();
+  await tools.start({ repo: "api", instruction: "a" });
+  await tools.start({ repo: "web", instruction: "b" });
+  await tools.place({ pane: "api", next_to: "web" });
+  await tools.stop({ worker: "web" });
+  await tools.ownTab({ pane: "api" });
+  assert.deepEqual(ended, ["session:api", "session:web"]);
+});
+
+test("close_pane ends the repo's session once nothing is left in it", async () => {
+  const { tools, ended } = setup();
+  await tools.openPane({ repo: "api" });
+  await tools.closePane({ pane: "shell" });
+  assert.deepEqual(ended, ["session:api"]);
+});
+
+test("sessions left empty earlier are ended on the next call, but only ones named after a repo", async () => {
+  const { tools, labels, emptied, ended } = setup();
+  labels.set("session:web", "web");
+  labels.set("session:misc", "Misc");
+  emptied.add("session:web");
+  emptied.add("session:misc");
+  await tools.sessions();
+  assert.deepEqual(ended, ["session:web"]);
+  assert.deepEqual([...emptied], ["session:misc"]);
+});
+
+test("stop still succeeds when the empty session cannot be ended", async () => {
+  const { tools } = setup({ rex: { closeIfEmpty: async () => { throw new Error("timeout"); } } });
+  await tools.start({ repo: "api", instruction: "a" });
+  assert.match(await tools.stop({ worker: "api" }), /closed api/);
+  assert.equal(await tools.sessions(), "No workers running.");
+});
+
+test("start creates a fresh session when the repo's old one was empty", async () => {
+  const { tools, ops, emptied, ended } = setup();
+  emptied.add("session:api");
+  await tools.start({ repo: "api", instruction: "a" });
+  assert.deepEqual(ended, ["session:api"]);
+  assert.deepEqual(ops, ["new api /code/api api :: a"]);
 });
 
 const withReport = (home: string, report: Record<string, unknown>, worker = "api") => {
@@ -1073,6 +1158,90 @@ test("close_pane refuses the relay and sends workers to stop", async () => {
   assert.match(await s.tools.closePane({ pane: "api" }), /worker.*stop/);
   assert.equal(s.prompts.length, 0);
   assert.equal(s.windows.size, 2);
+});
+
+test("close_session without a name closes every empty repo session and names them", async () => {
+  const { tools, labels, emptied, ended, prompts } = setup();
+  labels.set("session:web", "web");
+  emptied.add("session:web");
+  emptied.add("session:api");
+  const out = await tools.closeSession({});
+  assert.match(out, /closed 2 empty Rex sessions: .*api/);
+  assert.match(out, /web/);
+  assert.deepEqual([...ended].sort(), ["session:api", "session:web"]);
+  assert.equal(prompts.length, 0);
+});
+
+test("close_session without a name says so when nothing is empty", async () => {
+  const { tools, ended } = setup();
+  await tools.start({ repo: "api", instruction: "a" });
+  assert.match(await tools.closeSession({}), /No repo has an empty Rex session/);
+  assert.deepEqual(ended, []);
+});
+
+test("close_session closes a named empty session without asking", async () => {
+  const { tools, emptied, ended, prompts } = setup();
+  emptied.add("session:api");
+  assert.match(await tools.closeSession({ session: "api" }), /closed the api Rex session/);
+  assert.deepEqual(ended, ["session:api"]);
+  assert.equal(prompts.length, 0);
+});
+
+test("close_session closes an empty session that is not named after a repo when asked by name", async () => {
+  const { tools, labels, emptied, ended } = setup();
+  labels.set("session:misc", "Misc");
+  emptied.add("session:misc");
+  assert.match(await tools.closeSession({ session: "Misc" }), /closed the Misc Rex session/);
+  assert.deepEqual(ended, ["session:misc"]);
+});
+
+test("close_session asks first when terminals are open, listing each, and closes on accept", async () => {
+  const { tools, windows, ended, prompts } = setup({ confirm: true });
+  userPane(windows, "block:u1", "notes");
+  assert.match(await tools.closeSession({ session: "api" }), /closed the api Rex session/);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /^Session: api$/m);
+  assert.match(prompts[0], /^- notes: zsh in \/home\/notes$/m);
+  assert.equal(windows.size, 0);
+  assert.deepEqual(ended, ["session:api"]);
+});
+
+test("close_session leaves the session open when the user declines", async () => {
+  const { tools, windows, ended } = setup({ confirm: false });
+  userPane(windows, "block:u1", "notes");
+  assert.match(await tools.closeSession({ session: "api" }), /did not confirm/);
+  assert.equal(windows.size, 1);
+  assert.deepEqual(ended, []);
+});
+
+test("close_session refuses a session with workers and names them", async () => {
+  const { tools, windows, ended, prompts } = setup({ confirm: true });
+  await tools.start({ repo: "api", instruction: "a" });
+  assert.match(await tools.closeSession({ session: "api" }), /api.*Stop/s);
+  assert.equal(prompts.length, 0);
+  assert.equal(windows.size, 1);
+  assert.deepEqual(ended, []);
+});
+
+test("close_session refuses the session the relay runs in", async () => {
+  const { tools, ended } = setup({ relayBlock: "block:me", confirm: true });
+  assert.match(await tools.closeSession({ session: "main" }), /relay is running in/);
+  assert.deepEqual(ended, []);
+});
+
+test("close_session lists the open sessions when the name matches none", async () => {
+  const { tools, windows } = setup();
+  userPane(windows, "block:u1", "notes");
+  assert.match(await tools.closeSession({ session: "nope" }), /no Rex session named nope.*api/s);
+});
+
+test("close_session refuses a name shared by several sessions", async () => {
+  const { tools, windows, labels, ended } = setup({ confirm: true });
+  userPane(windows, "block:u1", "notes");
+  labels.set("session:other", "api");
+  userPane(windows, "block:u2", "more", { session: "session:other" });
+  assert.match(await tools.closeSession({ session: "api" }), /2 Rex sessions are named api/);
+  assert.deepEqual(ended, []);
 });
 
 test("start falls back to the repo's defaults, then the relay-wide defaults", async () => {

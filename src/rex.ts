@@ -38,6 +38,8 @@ export interface Rex {
   sendText(session: string, blockId: string, text: string): Promise<void>;
   sendKey(session: string, blockId: string, key: string): Promise<void>;
   closeBlock(session: string, blockId: string): Promise<void>;
+  closeIfEmpty(session: string): Promise<boolean>;
+  closeSession(session: string): Promise<void>;
   focusBlock(session: string, blockId: string, windowId: string): Promise<FocusResult>;
   moveBlock(session: string, blockId: string, side: Side, anchorId: string, ratio?: number): Promise<void>;
   swapBlocks(session: string, a: string, b: string): Promise<void>;
@@ -58,6 +60,18 @@ type ClientList = { clients: Array<{ client_id: string; info?: { kind?: string }
 export function realRex(bin: string = DEFAULT_REX, exec: Exec = realExec): Rex {
   const json = async <T>(args: string[]): Promise<T> => JSON.parse(await exec(bin, args)) as T;
   const ratioArgs = (ratio?: number) => (ratio === undefined ? [] : ["--ratio", String(ratio)]);
+  const listBlocks = async (session: string): Promise<Map<string, BlockInfo> | null> => {
+    try {
+      const list = await json<BlockList>(["block", "ls", "-s", session, "--json", "--short=false"]);
+      return new Map(list.blocks.map((b) => [b.block_id, { windowId: b.window_id, label: b.label ?? "" }]));
+    } catch (error) {
+      if (isMissingSession(error)) return null;
+      throw error;
+    }
+  };
+  const kill = async (session: string): Promise<void> => {
+    await exec(bin, ["kill", session]);
+  };
   return {
     async openTab({ session, label, cwd, argv }) {
       const created = await json<{ window_id: string; block_ids: string[] }>([
@@ -67,15 +81,7 @@ export function realRex(bin: string = DEFAULT_REX, exec: Exec = realExec): Rex {
       await exec(bin, ["block", "rename", "-s", session, blockId, label]);
       return { windowId: created.window_id, blockId };
     },
-    async blocks(session) {
-      try {
-        const list = await json<BlockList>(["block", "ls", "-s", session, "--json", "--short=false"]);
-        return new Map(list.blocks.map((b) => [b.block_id, { windowId: b.window_id, label: b.label ?? "" }]));
-      } catch (error) {
-        if (isMissingSession(error)) return null;
-        throw error;
-      }
-    },
+    blocks: listBlocks,
     async program(session, blockId) {
       const info = await json<ProcessInfo>(["block", "call", "-s", session, "-b", blockId, "process"]);
       const fg = info.foreground;
@@ -101,6 +107,14 @@ export function realRex(bin: string = DEFAULT_REX, exec: Exec = realExec): Rex {
     async closeBlock(session, blockId) {
       await exec(bin, ["block", "close", "-s", session, blockId]);
     },
+    async closeIfEmpty(session) {
+      const blocks = await listBlocks(session);
+      if (blocks === null) return true;
+      if (blocks.size > 0) return false;
+      await kill(session);
+      return true;
+    },
+    closeSession: kill,
     async focusBlock(session, blockId, windowId) {
       await exec(bin, ["focus", "-s", session, blockId]);
       const apps = (await json<ClientList>(["client", "ls", "--json"])).clients.filter(

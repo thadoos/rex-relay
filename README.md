@@ -72,11 +72,12 @@ Say things in plain words:
 | Run a command in an open terminal (name a pane) | "run npm test in server" |
 | Interrupt a terminal | "press ctrl+c in server" |
 | Close a pane | "close shell" |
+| Close a Rex session | "close the api session", "clean up empty sessions" |
 | Stop a worker | "stop web-2" |
 
 - The relay picks the worker for you. A message related to a worker's current or recent task goes to that worker; a busy one picks it up between steps. An unrelated task starts a new worker. Name a worker or say "new" to decide yourself. It asks only when several workers match equally.
 - Workers in one repo share the same checkout, so parallel tasks there can touch the same files.
-- Workers are named after the repo: `web`, `web-2`, and so on. Each repo gets a Rex session with the same name.
+- Workers are named after the repo: `web`, `web-2`, and so on. Each repo gets a Rex session with the same name. When its last pane closes, the relay removes the session, so the sidebar only lists repos with something open.
 - For a running worker, change model or effort by typing `/model` or `/effort` in its tab.
 - The relay can choose a new worker's model and effort from the task: `relay-repos defaults --suggest auto` picks without asking, `ask` checks with you first, and `off` (the default) does neither. Small wording edits get sonnet, low; large or design-heavy work opus, high; the most open-ended or creative work fable, medium; normal work keeps your defaults. It never applies when you name a model or effort, or the repo has its own.
 - New workers start with Remote Control on, so you can open them in the Claude app and answer their prompts from your phone. Turn it off for one worker by asking, for all repos with `relay-repos defaults --remote off`, or for one repo by adding `--repo api`. For a running worker, type `/remote-control` in its tab.
