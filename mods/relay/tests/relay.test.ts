@@ -850,3 +850,56 @@ test("files in finished reports can be found", async ($, on) => {
   expect((await $.tool.call({ tool: "mcp__relay-view__shared_files" })).result).toBe(`[web] Dark mode - Home\nAttached file: ${IMAGE}`);
   expect((await $.tool.call({ tool: "mcp__relay-view__shared_files", worker: "api" })).result).toBe("No shared files.");
 });
+
+const SESSION = `${ROOT}/session.json`;
+
+const identified = (on: any) => {
+  const current = { id: FIRST, cwd: "/work/api" };
+  on("session.id", () => ({ value: current.id }));
+  on("session.root", () => ({ value: current.cwd }));
+  return current;
+};
+
+test("a submitted prompt saves the session id and cwd", async ($, on) => {
+  const { files } = panel(on);
+  identified(on);
+  await type($, "hello");
+  expect(JSON.parse(files.get(SESSION) ?? "null")).toEqual({ id: FIRST, cwd: "/work/api" });
+});
+
+test("session start alone saves no session", async ($, on) => {
+  const { files } = panel(on);
+  identified(on);
+  on("session.start", (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }));
+  on("command.register", () => ({ value: { command: "reports" } }));
+  on("tool.register", (_: unknown, e: { name: string }) => ({ value: { tool: `mcp__relay-view__${e.name}` } }));
+  await $.session.start({ cwd: "/work/api", surface: "terminal", isInteractive: true });
+  expect(files.has(SESSION)).toBe(false);
+});
+
+test("a prompt after the session id changes saves the new id", async ($, on) => {
+  const { files } = panel(on);
+  const current = identified(on);
+  await type($, "hello");
+  current.id = SECOND;
+  await type($, "hello again");
+  expect(JSON.parse(files.get(SESSION) ?? "null")).toEqual({ id: SECOND, cwd: "/work/api" });
+});
+
+test("a prompt goes through when the session cannot be saved", async ($, on) => {
+  const passed: string[] = [];
+  const refused: string[] = [];
+  mock.env(on, { HOME: "/home/u" });
+  identified(on);
+  on("fs.write", (_: unknown, e: { path: string }) => {
+    refused.push(e.path);
+    return { deny: "EACCES" };
+  });
+  on("prompt.submit", (_: unknown, e: { text: string }) => {
+    passed.push(e.text);
+    return { text: e.text };
+  });
+  await type($, "  hello\n");
+  expect(refused).toEqual([SESSION]);
+  expect(passed).toEqual(["  hello\n"]);
+});

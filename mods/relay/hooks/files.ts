@@ -49,6 +49,10 @@ export async function loadWorkers($: EngineInterface): Promise<Worker[]> {
   return workers.sort((a, b) => a.name.localeCompare(b.name));
 }
 
+export async function saveSession($: EngineInterface): Promise<void> {
+  await $.fs.write(`${await root($)}/session.json`, JSON.stringify({ id: await $.session.id(), cwd: await $.session.root() }));
+}
+
 export async function writeNote($: EngineInterface, name: string, note: Note): Promise<void> {
   await $.fs.write(`${await root($)}/${name}/relay.json`, JSON.stringify(note));
 }

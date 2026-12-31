@@ -14,14 +14,35 @@ if [ -n "$existing" ]; then
   exit 1
 fi
 
+launch_dir="${RELAY_CWD:-$relay_root}"
+resume=()
+if [ "${1:-}" = "resume" ]; then
+  shift
+  if ! { IFS= read -r -d '' session_id && IFS= read -r -d '' launch_dir; } < <("$relay_node" -e '
+    try {
+      const { id, cwd } = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+      if ([id, cwd].every((v) => typeof v === "string" && v)) process.stdout.write(`${id}\0${cwd}\0`);
+    } catch {}
+  ' "$HOME/.claude/relay-reports/me/session.json"); then
+    echo "relay: no previous relay session to resume. Start one with: relay" >&2
+    exit 1
+  fi
+  if [ ! -d "$launch_dir" ]; then
+    echo "relay: the previous session's folder no longer exists: $launch_dir" >&2
+    exit 1
+  fi
+  resume=(--resume "$session_id")
+fi
+
 "$relay_node" -e '
   const [file, node, main] = process.argv.slice(1);
   const config = { mcpServers: { relay: { command: node, args: [main] } } };
   require("fs").writeFileSync(file, JSON.stringify(config, null, 2) + "\n");
 ' "$relay_root/mcp.json" "$relay_node" "$relay_root/src/main.ts"
 
-cd "${RELAY_CWD:-$relay_root}"
+cd -- "$launch_dir"
 exec "$claude_bin" --agent relay --name me --no-chrome --remote-control \
   --mcp-config "$relay_root/mcp.json" --strict-mcp-config \
   --plugin-dir "$relay_root/mods/relay" \
+  ${resume[@]+"${resume[@]}"} \
   "$@"

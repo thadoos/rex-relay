@@ -1,7 +1,7 @@
 import { atom, read, update } from "claude-code";
 import type { EngineInterface, PromptSubmitAttachment, Register } from "claude-code";
 import { attachmentsDir, contextFor, expired, fileNameFor, isInFolder, isListedIn, withoutAttachmentLines, withoutSentFiles } from "./attachments";
-import { deleteReports, loadWorkers, sweepReports, writeNote } from "./files";
+import { deleteReports, loadWorkers, saveSession, sweepReports, writeNote } from "./files";
 import { drawable, drawPanel, HOME_VIEW, type Actions, type CatchUp, type View } from "./panel";
 import { firstText, questionId } from "./questions";
 import { boardRows, describeWorker, isOpen, listedReports, type SharedFile, type Worker } from "./reports";
@@ -541,6 +541,7 @@ export const register: Register = (on, options) => {
     isUserWaiting = true;
     typed.push(e.text.trim());
     if (typed.length > TYPED_KEPT) typed.shift();
+    await saveSession($).catch(() => undefined);
     if (!e.attachments) return next(e);
     const added = await saveAttachments($, e.attachments);
     if (added.length === 0) return next(e);

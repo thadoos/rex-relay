@@ -49,6 +49,8 @@ Check it with `relay-repos ls`. It should run without an error; no repos are reg
 4. Ask for work: `in api, find out why the login test is flaky`. Confirm the start. The worker opens in its own tab, in a Rex session named after the repo. Say "focus api" to see it. If Claude Code has never trusted that repo, answer the trust dialog there; the worker does nothing until you do.
 5. Read its replies in the chat, or type `/reports`.
 
+`relay` starts a new conversation. `relay resume` reopens your last relay conversation, and you can add `claude` options after it. Workers keep running either way. Replies sent while the relay was closed show on the `/reports` board but not in the chat, and unsent drafts in the panel are lost.
+
 ## Usage
 
 ### Talking to the relay
@@ -257,6 +259,7 @@ This also deletes your registered repos, saved commands, reports and saved attac
 | --- | --- |
 | `relay: command not found` | Add `~/.local/bin` to your `PATH` (see Install), then open a new terminal. |
 | `relay: node not found` | Put Node 22.18+ on your `PATH` or set `RELAY_NODE`. |
+| `no previous relay session to resume` | Start one with `relay`. A session is saved once you type a prompt in it. |
 | Syntax errors when running `relay-repos` | Check that `node --version` is 22.18 or newer. |
 | `a session named me is already running` | Close the other relay first. Only one can run at a time. |
 | `Rex is not reachable` | Check that Rex is running. If it is not in `/Applications`, set `RELAY_REX`. |
