@@ -140,6 +140,30 @@ test("defaults --remote turns Remote Control off and on, and --clear removes it"
   assert.deepEqual(readDefaults(home), {});
 });
 
+test("defaults --suggest sets the model suggestions mode, shows it and --clear removes it", () => {
+  const { home, repo } = setup();
+  assert.match(cli(home, repo, "defaults").out, /model suggestions: off/);
+  const r = cli(home, repo, "defaults", "--suggest", "auto");
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /model suggestions: auto/);
+  cli(home, repo, "defaults", "--model", "sonnet");
+  assert.deepEqual(readDefaults(home), { suggest: "auto", model: "sonnet" });
+  assert.match(cli(home, repo, "defaults").out, /model suggestions: auto/);
+  assert.equal(cli(home, repo, "defaults", "--clear", "--suggest", "ask").code, 1);
+  assert.equal(cli(home, repo, "defaults", "--clear").code, 0);
+  assert.deepEqual(readDefaults(home), {});
+});
+
+test("defaults --suggest refuses an unknown mode and --repo", () => {
+  const { home, repo } = setup();
+  cli(home, repo, "add", "--name", "api");
+  assert.equal(cli(home, repo, "defaults", "--suggest", "maybe").code, 1);
+  const r = cli(home, repo, "defaults", "--repo", "api", "--suggest", "ask");
+  assert.equal(r.code, 1);
+  assert.match(r.out, /without --repo/);
+  assert.deepEqual(loadRegistry(join(home, "repos.json")).api, { path: repo });
+});
+
 test("defaults refuses an unknown effort or a model that looks like a flag", () => {
   const { home, repo } = setup();
   assert.equal(cli(home, repo, "defaults", "--effort", "huge").code, 1);

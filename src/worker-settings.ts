@@ -3,13 +3,16 @@ import { saveStore } from "./store.ts";
 
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof EFFORTS)[number];
-export type WorkerDefaults = { model?: string; effort?: Effort; remote?: boolean };
+export const SUGGEST_MODES = ["auto", "ask", "off"] as const;
+export type SuggestMode = (typeof SUGGEST_MODES)[number];
+export type WorkerDefaults = { model?: string; effort?: Effort; remote?: boolean; suggest?: SuggestMode };
 
 const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._[\]-]*$/;
 
-export function settingsError(model?: string, effort?: string): string | null {
+export function settingsError(model?: string, effort?: string, suggest?: string): string | null {
   if (model !== undefined && !MODEL_PATTERN.test(model)) return `"${model}" is not a valid model name.`;
   if (effort !== undefined && !(EFFORTS as readonly string[]).includes(effort)) return `effort must be one of ${EFFORTS.join(", ")}.`;
+  if (suggest !== undefined && !(SUGGEST_MODES as readonly string[]).includes(suggest)) return `suggest must be one of ${SUGGEST_MODES.join(", ")}.`;
   return null;
 }
 

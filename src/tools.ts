@@ -330,8 +330,13 @@ export function makeTools(deps: ToolDeps) {
     repos: serial(async () => {
       const reg = loadRegistry(registryPath);
       const names = Object.keys(reg).sort();
-      if (names.length === 0) return "No repos registered.";
-      return names.map((n) => `${n}: ${reg[n].path}${reg[n].desc ? ` - ${reg[n].desc}` : ""}`).join("\n");
+      const suggestions = `Model suggestions: ${loadDefaults(defaultsFile(deps.home)).suggest ?? "off"}`;
+      if (names.length === 0) return `No repos registered.\n${suggestions}`;
+      const lines = names.map((n) => {
+        const own = settingsLabel(reg[n].model, reg[n].effort);
+        return `${n}: ${reg[n].path}${reg[n].desc ? ` - ${reg[n].desc}` : ""}${own ? ` (own settings: ${own})` : ""}`;
+      });
+      return [...lines, suggestions].join("\n");
     }),
 
     addRepo: serial(async (req: { path: string; name?: string; desc?: string }) => {

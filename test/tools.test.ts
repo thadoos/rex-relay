@@ -185,6 +185,21 @@ test("repos lists names, paths and descriptions", async () => {
   assert.match(out, /The API/);
 });
 
+test("repos says the model suggestions mode, read again on every call", async () => {
+  const { tools, home } = setup();
+  assert.match(await tools.repos(), /^Model suggestions: off$/m);
+  writeFileSync(join(home, "defaults.json"), JSON.stringify({ suggest: "ask" }));
+  assert.match(await tools.repos(), /^Model suggestions: ask$/m);
+});
+
+test("repos shows a repo's own model and effort", async () => {
+  const { tools, home } = setup();
+  saveRegistry(join(home, "repos.json"), { api: { path: "/code/api", model: "opus", effort: "high" }, web: { path: "/code/web" } });
+  const out = await tools.repos();
+  assert.match(out, /^api: \/code\/api \(own settings: opus, effort high\)$/m);
+  assert.match(out, /^web: \/code\/web$/m);
+});
+
 test("start refuses an unregistered repo and lists the registered ones", async () => {
   const { tools, windows } = setup();
   const out = await tools.start({ repo: "nope", instruction: "x" });

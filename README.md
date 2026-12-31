@@ -76,6 +76,7 @@ Say things in plain words:
 - With no worker in the repo, the relay starts one. With one, it sends your message there; a busy worker picks it up between steps. With several, it asks which.
 - Workers are named after the repo: `web`, `web-2`, and so on. Each repo gets a Rex session with the same name.
 - For a running worker, change model or effort by typing `/model` or `/effort` in its tab.
+- The relay can choose a new worker's model and effort from the task: `relay-repos defaults --suggest auto` picks without asking, `ask` checks with you first, and `off` (the default) does neither. Small wording edits get sonnet, low; large or design-heavy work opus, high; the most open-ended or creative work fable, medium; normal work keeps your defaults. It never applies when you name a model or effort, or the repo has its own.
 - New workers start with Remote Control on, so you can open them in the Claude app and answer their prompts from your phone. Turn it off for one worker by asking, for all repos with `relay-repos defaults --remote off`, or for one repo by adding `--repo api`. For a running worker, type `/remote-control` in its tab.
 - Layout requests only change what is shown. "show all workers" needs at least two.
 - Running in an open terminal needs it at its shell prompt; workers and panes running Claude are refused. A half-typed line is cleared with Ctrl+C first. The relay waits up to 10 seconds, shows at most the last 100 lines and says if the command is still running. Commands are one line, up to 300 characters, and ones with `!!`-style history expansion are refused. Tested with zsh and bash; fish is untested.
@@ -132,7 +133,7 @@ relay-repos ls
 relay-repos cmd add <name> <command> [--repo <repo>]
 relay-repos cmd rm <name> [--repo <repo>]
 relay-repos cmd ls [--repo <repo>]
-relay-repos defaults [--repo <repo>] [--model <model>] [--effort <level>] [--remote <on|off>] [--clear]
+relay-repos defaults [--repo <repo>] [--model <model>] [--effort <level>] [--remote <on|off>] [--suggest <auto|ask|off>] [--clear]
 ```
 
 - `add` defaults to the current folder and registers the git root if there is one.
@@ -141,6 +142,7 @@ relay-repos defaults [--repo <repo>] [--model <model>] [--effort <level>] [--rem
 - A good `--desc` helps the relay pick the right repo. You can also ask the relay to change or clear a repo's description; it asks you to confirm with a question.
 - Saved commands are one line, up to 300 characters.
 - `defaults` with no options shows the current defaults.
+- `--suggest` sets model suggestions for all repos and cannot be combined with `--repo`.
 
 ## Configuration
 

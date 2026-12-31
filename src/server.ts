@@ -60,7 +60,7 @@ export function createRelayServer(deps: ServerDeps): McpServer {
 
   server.registerTool(
     "repos",
-    { description: "List registered repos with their paths and descriptions." },
+    { description: "List registered repos with their paths, descriptions and own model or effort, and the model suggestions mode." },
     guarded(() => tools.repos()),
   );
   server.registerTool(
@@ -93,8 +93,8 @@ export function createRelayServer(deps: ServerDeps): McpServer {
       inputSchema: {
         repo: z.string().describe("Registered repo name"),
         instruction: z.string().describe("The user's instruction, verbatim"),
-        model: z.string().optional().describe("Model for the worker, only if the user named one (e.g. opus, sonnet, haiku)"),
-        effort: z.enum(EFFORTS).optional().describe("Thinking effort for the worker, only if the user named one"),
+        model: z.string().optional().describe("Model for the worker, only if the user named one or model suggestions call for one (e.g. opus, sonnet, haiku)"),
+        effort: z.enum(EFFORTS).optional().describe("Thinking effort for the worker, only if the user named one or model suggestions call for one"),
         remote: z.boolean().optional().describe("Whether the worker can be opened from the Claude app through Remote Control, only if the user said so: false for a local-only worker"),
       },
     },
