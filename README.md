@@ -43,7 +43,7 @@ Check it with `relay-repos ls`. It should run without an error; no repos are reg
 
 ## Quick start
 
-1. Register a repo: `relay-repos add ~/code/api`
+1. Register a repo: `relay-repos add ~/code/api`. For tasks that fit no repo, such as creating a new one, also register the folder that holds your repos as `general`: `relay-repos add ~/code --name general --desc "Anything that fits no other repo"`
 2. In a Rex tab, run `relay`. Extra arguments are passed to `claude`. It starts with Remote Control on, so you can also open the session `me` in the Claude app on your phone.
 3. Trust the relay folder when asked (once).
 4. Ask for work: `in api, find out why the login test is flaky`. Confirm the start. The worker opens in its own tab, in a Rex session named after the repo. Say "focus api" to see it. If Claude Code has never trusted that repo, answer the trust dialog there; the worker does nothing until you do.
